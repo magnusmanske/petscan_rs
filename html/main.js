@@ -516,6 +516,97 @@ function syncThumbnailSelection() {
 	});
 }
 
+// Add/replace a query parameter on a (possibly relative) href.
+function hrefWithParam(href, key, value) {
+	if (!href) return href;
+	try {
+		var u = new URL(href, window.location.origin);
+		// Only rewrite links on this tool; leave external links (e.g. WDFIST)
+		// untouched.
+		if (u.origin !== window.location.origin) return href;
+		u.searchParams.set(key, value);
+		return u.pathname + (u.search || "") + u.hash;
+	} catch (e) {
+		return href;
+	}
+}
+
+// Show the titles or thumbnails result view and keep the selection in the
+// permalink/URL, so a saved query reopens in the same view (issue #105).
+function setResultsMode(mode, updateParams) {
+	var $radios = $('#file_results input[name="results_mode"]');
+	if ($radios.length === 0) return;
+	$radios.filter('[value="' + mode + '"]').prop("checked", true);
+
+	if (updateParams) {
+		if ($("#main_form input[name='results_mode']").length === 0) {
+			$("#main_form").append("<input type='hidden' name='results_mode' />");
+		}
+		$("#main_form input[name='results_mode']").val(mode);
+		$("#permalink a").each(function () {
+			var a = $(this);
+			a.attr("href", hrefWithParam(a.attr("href"), "results_mode", mode));
+		});
+	}
+
+	if (mode == "titles") {
+		if ($("#thumbnails").length) $("#thumbnails").hide();
+		$("#main_table").show();
+		return;
+	}
+
+	// mode == "thumbnails"
+	if ($("#thumbnails").length === 0) generateThumbnailView();
+	syncThumbnailSelection();
+	$("#main_table").hide();
+	$("#thumbnails").show();
+	$(window).scroll();
+}
+
+// Make the results table columns click-to-sort (issue #162).
+function sortValue(text) {
+	var compact = text.replace(/[\s,]/g, "");
+	if (/^[-+]?\d+(\.\d+)?$/.test(compact)) return parseFloat(compact);
+	return text.toLocaleLowerCase();
+}
+
+function setupSortableResults() {
+	var $table = $("#main_table");
+	if ($table.length === 0) return;
+	var $ths = $table.find("thead tr th");
+	$ths.each(function (index) {
+		var $th = $(this);
+		// Leave the select-all checkbox and the image column alone.
+		if ($th.find("input").length) return;
+		if ($th.attr("tt") === "h_image") return;
+		if ($.trim($th.text()) === "" && typeof $th.attr("tt") == "undefined") return;
+		$th.addClass("sortable").on("click", function () {
+			var ascending = !$th.hasClass("sort-desc");
+			$ths.removeClass("sort-asc sort-desc");
+			$th.addClass(ascending ? "sort-asc" : "sort-desc");
+			var rows = $table.find("tbody tr").get();
+			rows.sort(function (ra, rb) {
+				var va = sortValue($(ra).children("td").eq(index).text());
+				var vb = sortValue($(rb).children("td").eq(index).text());
+				var c;
+				if (typeof va == "number" && typeof vb == "number") c = va - vb;
+				else c = String(va).localeCompare(String(vb));
+				return ascending ? c : -c;
+			});
+			var $tbody = $table.find("tbody");
+			$.each(rows, function (dummy, row) {
+				$tbody.append(row);
+			});
+			// The thumbnail view mirrors table order; rebuild it if shown.
+			if ($("#thumbnails").length) {
+				$("#thumbnails").remove();
+				generateThumbnailView();
+				syncThumbnailSelection();
+			}
+		});
+	});
+}
+
 function validateSourceCombination() {
 	var o = $('input[name="source_combination"]');
 	var text = $.trim(o.val());
@@ -661,6 +752,12 @@ function initializeInterface() {
 
 	loadInterface(l, function () {
 		if (typeof window.AutoList != "undefined") autolist = new AutoList();
+		if (
+			params.results_mode === "thumbnails" ||
+			params.results_mode === "titles"
+		) {
+			setResultsMode(params.results_mode, true);
+		}
 	});
 	$('input[name="language"]').focus();
 
@@ -684,24 +781,7 @@ function initializeInterface() {
 
 	$("#file_results label").change(function () {
 		var o = $('#file_results input[name="results_mode"]:checked');
-		var mode = o.val();
-
-		if (mode == "titles") {
-			$("#thumbnails").hide();
-			$("#main_table").show();
-			return;
-		}
-
-		// mode == 'thumbnails'
-
-		if ($("#thumbnails").length === 0) {
-			generateThumbnailView();
-		}
-		syncThumbnailSelection();
-
-		$("#main_table").hide();
-		$("#thumbnails").show();
-		$(window).scroll();
+		setResultsMode(o.val(), true);
 	});
 
 	function highlightMissingWiki(n1, n2) {
@@ -792,6 +872,7 @@ function initializeInterface() {
 	});
 
 	setupResultMultiSelect();
+	setupSortableResults();
 
 	$("#ns_select_all").click(function (e) {
 		e.preventDefault();

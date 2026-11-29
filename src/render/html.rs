@@ -12,8 +12,6 @@ use wikimisc::escape;
 use wikimisc::mediawiki::title::Title;
 
 static MAX_HTML_RESULTS: usize = 10000;
-/// Width of the thumbnails in the image column, in pixels.
-const THUMBNAIL_WIDTH: u32 = 120;
 
 /// Renders HTML
 #[derive(Clone, Copy, Debug)]
@@ -73,9 +71,18 @@ impl Render for RenderHTML {
         if only_files
             && (!params.use_autolist() || params.autolist_wiki_server() == AUTOLIST_COMMONS)
         {
+            // Keep the selected view in the permalink/URL: a saved query that
+            // used thumbnails should reopen in thumbnails (issue #105).
+            let thumbnails = platform.get_param_blank("results_mode") == "thumbnails";
+            let (titles_checked, thumbnails_checked, titles_active, thumbnails_active) =
+                if thumbnails {
+                    ("", " checked", "", " active")
+                } else {
+                    (" checked", "", " active", "")
+                };
             rows.push( "<div id='file_results' style='float:right;clear:right;' class='btn-group' data-toggle='buttons'>".to_string());
-            rows.push( "<label class='btn btn-light active'><input type='radio' checked name='results_mode' value='titles' autocomplete='off' /><span tt='show_titles'></span></label>".to_string());
-            rows.push( "<label class='btn btn-light'><input type='radio' name='results_mode' value='thumbnails' autocomplete='off' /><span tt='show_thumbnails'></span></label>".to_string());
+            rows.push(format!("<label class='btn btn-light{titles_active}'><input type='radio'{titles_checked} name='results_mode' value='titles' autocomplete='off' /><span tt='show_titles'></span></label>"));
+            rows.push(format!("<label class='btn btn-light{thumbnails_active}'><input type='radio'{thumbnails_checked} name='results_mode' value='thumbnails' autocomplete='off' /><span tt='show_thumbnails'></span></label>"));
             rows.push("</div>".to_string());
         }
 
@@ -201,9 +208,10 @@ impl Render for RenderHTML {
                     _ => return String::new(),
                 };
                 let url = format!("{}/wiki/File:{}", server_url, super::escape_attribute(img));
-                let src = commons::redirect_file_url(&server_url, img, Some(THUMBNAIL_WIDTH));
+                let width = params.image_size();
+                let src = commons::redirect_file_url(&server_url, img, Some(width));
                 format!(
-                    "<div class='card thumbcard'><a target='_blank' href='{url}'><img class='card-img thumbcard-img' src='{src}' loading='lazy' /></a></div>"
+                    "<div class='card thumbcard' style='max-height:{width}px'><a target='_blank' href='{url}'><img class='card-img thumbcard-img' style='max-height:{width}px' src='{src}' loading='lazy' /></a></div>"
                 )
             }
             None => String::new(),

@@ -28,10 +28,11 @@ impl Render for RenderWiki {
 
         let state = platform.state();
         let base_url = state.tool_url();
-        let petscan_query_url =
-            format!("{base_url}/?{}", platform.form_parameters());
-        let petscan_query_url_no_doit =
-            format!("{base_url}/?{}", platform.form_parameters().to_string_no_doit());
+        let petscan_query_url = format!("{base_url}/?{}", platform.form_parameters());
+        let petscan_query_url_no_doit = format!(
+            "{base_url}/?{}",
+            platform.form_parameters().to_string_no_doit()
+        );
 
         let utc: DateTime<Utc> = Utc::now();
         rows.push(format!("Last updated on {}.", utc.to_rfc2822()));
@@ -76,8 +77,10 @@ impl Render for RenderWiki {
         let utc: DateTime<Utc> = Utc::now();
         let base_url = platform.state().tool_url().to_string();
         let query_url = format!("{base_url}/?{}", platform.form_parameters());
-        let query_url_no_doit =
-            format!("{base_url}/?{}", platform.form_parameters().to_string_no_doit());
+        let query_url_no_doit = format!(
+            "{base_url}/?{}",
+            platform.form_parameters().to_string_no_doit()
+        );
         let head: Vec<Piece> = vec![
             Cow::Owned("== ".to_string() + &platform.combination().to_string() + " =="),
             Cow::Owned(format!("Last updated on {}.", utc.to_rfc2822())),
@@ -109,14 +112,16 @@ impl Render for RenderWiki {
     fn render_cell_title(&self, entry: &PageListEntry, params: &RenderParams) -> String {
         if entry.title().namespace_id() == 6 {
             if params.thumbnails_in_wiki_output() {
+                let width = params.image_size();
                 match params.ns().full_pretty(entry.title()) {
-                    Some(file) => format!("[[{}|120px|]]", file),
-                    None => format!("[[File:{}|120px|]]", entry.title().pretty()),
+                    Some(file) => format!("[[{}|{}px|]]", file, width),
+                    None => format!("[[File:{}|{}px|]]", entry.title().pretty(), width),
                 }
             } else {
+                let trailing_pipe = if params.wikitext_no_pipe() { "" } else { "|" };
                 match params.ns().full_pretty(entry.title()) {
-                    Some(file) => format!("[[:{}|]]", file),
-                    None => format!("[[:File:{}|]]", entry.title().pretty()),
+                    Some(file) => format!("[[:{}{}]]", file, trailing_pipe),
+                    None => format!("[[:File:{}{}]]", entry.title().pretty(), trailing_pipe),
                 }
             }
         } else {
@@ -135,9 +140,9 @@ impl Render for RenderWiki {
         format!("[[User:{user}|]]")
     }
 
-    fn render_cell_image(&self, image: &Option<String>, _params: &RenderParams) -> String {
+    fn render_cell_image(&self, image: &Option<String>, params: &RenderParams) -> String {
         match image {
-            Some(img) => format!("[[File:{img}|120px|]]"),
+            Some(img) => format!("[[File:{img}|{}px|]]", params.image_size()),
             None => String::new(),
         }
     }
@@ -207,7 +212,7 @@ impl RenderWiki {
                 .ns()
                 .full_pretty(entry.title())
                 .unwrap_or_else(|| entry.title().pretty().to_string());
-            if !params.do_output_redlinks() {
+            if !params.do_output_redlinks() && !params.wikitext_no_pipe() {
                 ret += "|";
             }
             ret += "]]";
@@ -247,6 +252,19 @@ mod tests {
         // Without thumbnails: `[[:File:Cat.jpg|]]` (the namespace prefix
         // comes from the stub's namespace name for ns=6).
         assert_eq!(r.render_cell_title(&entry, &params), "[[:File:Cat.jpg|]]");
+    }
+
+    #[test]
+    fn test_render_cell_title_without_trailing_pipe() {
+        let r = RenderWiki;
+        let mut params = enwiki_params();
+        params.set_wikitext_no_pipe(true);
+
+        let article = PageListEntry::new(Title::new("Cambridge", 0));
+        assert_eq!(r.render_cell_title(&article, &params), "[[Cambridge]]");
+
+        let file = PageListEntry::new(Title::new("Cat.jpg", 6));
+        assert_eq!(r.render_cell_title(&file, &params), "[[:File:Cat.jpg]]");
     }
 
     #[test]

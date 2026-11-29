@@ -8,9 +8,6 @@ use async_trait::async_trait;
 use http::StatusCode;
 use wikimisc::{commons, escape};
 
-/// Width of the placemark images, in pixels.
-const THUMBNAIL_WIDTH: u32 = 120;
-
 /// Renders KML
 #[derive(Clone, Copy, Debug)]
 pub struct RenderKML;
@@ -68,7 +65,7 @@ impl Render for RenderKML {
                 .as_str();
 
                 if let Some(img) = entry.get_page_image() {
-                    let src = commons::redirect_file_url(&server, &img, Some(THUMBNAIL_WIDTH));
+                    let src = commons::redirect_file_url(&server, &img, Some(params.image_size()));
                     kml += format!(
                         "<Data name=\"image\"><value>{}</value></Data>",
                         escape::xml(&src)

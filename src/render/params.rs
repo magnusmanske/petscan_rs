@@ -4,12 +4,32 @@ use crate::render::{AUTOLIST_WIKIDATA, ApiNamespaceContext, NamespaceContext};
 use anyhow::Result;
 use std::sync::Arc;
 
+/// Width in pixels for result-list images when the query does not set one.
+pub const DEFAULT_IMAGE_SIZE: u32 = 120;
+const MIN_IMAGE_SIZE: u32 = 20;
+const MAX_IMAGE_SIZE: u32 = 1000;
+
+/// Parse the user's `image_size` parameter, falling back to the default and
+/// clamping to a sane range so a query cannot request a gigantic image (or a
+/// zero-width one) from the thumbnail service.
+fn parse_image_size(value: &str) -> u32 {
+    value
+        .trim()
+        .parse::<u32>()
+        .unwrap_or(DEFAULT_IMAGE_SIZE)
+        .clamp(MIN_IMAGE_SIZE, MAX_IMAGE_SIZE)
+}
+
 #[derive(Debug, Clone)]
 pub struct RenderParams {
     wiki: String,
     file_data: bool,
     file_usage: bool,
     thumbnails_in_wiki_output: bool,
+    /// Emit `[[Title]]` instead of `[[Title|]]` in wikitext output (#37).
+    wikitext_no_pipe: bool,
+    /// Width in pixels for result-list images (issue #58).
+    image_size: u32,
     wdi: String,
     show_wikidata_item: bool,
     is_wikidata: bool,
@@ -48,6 +68,8 @@ impl RenderParams {
             file_data: platform.has_param("ext_image_data"),
             file_usage: platform.has_param("file_usage_data"),
             thumbnails_in_wiki_output: platform.has_param("thumbnails_in_wiki_output"),
+            wikitext_no_pipe: platform.has_param("wikitext_no_pipe"),
+            image_size: parse_image_size(&platform.get_param_blank("image_size")),
             wdi: platform.get_param_default("wikidata_item", "no"),
             add_coordinates: platform.has_param("add_coordinates"),
             add_image: platform.has_param("add_image")
@@ -89,6 +111,8 @@ impl RenderParams {
             file_data: false,
             file_usage: false,
             thumbnails_in_wiki_output: false,
+            wikitext_no_pipe: false,
+            image_size: DEFAULT_IMAGE_SIZE,
             wdi: String::new(),
             show_wikidata_item: false,
             is_wikidata: wiki == "wikidatawiki",
@@ -146,6 +170,14 @@ impl RenderParams {
 
     pub const fn thumbnails_in_wiki_output(&self) -> bool {
         self.thumbnails_in_wiki_output
+    }
+
+    pub const fn wikitext_no_pipe(&self) -> bool {
+        self.wikitext_no_pipe
+    }
+
+    pub const fn image_size(&self) -> u32 {
+        self.image_size
     }
 
     pub fn ns(&self) -> &dyn NamespaceContext {
@@ -220,6 +252,12 @@ impl RenderParams {
         &self.json_callback
     }
 
+    /// Test-only setter for the wikitext trailing-pipe option.
+    #[cfg(test)]
+    pub const fn set_wikitext_no_pipe(&mut self, value: bool) {
+        self.wikitext_no_pipe = value;
+    }
+
     /// Test-only setter for the validated JSONP callback name.
     #[cfg(test)]
     pub fn set_json_callback(&mut self, callback: &str) {
@@ -252,5 +290,25 @@ impl RenderParams {
 
     pub const fn add_sitelinks(&self) -> bool {
         self.add_sitelinks
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn image_size_defaults_when_missing_or_invalid() {
+        assert_eq!(parse_image_size(""), DEFAULT_IMAGE_SIZE);
+        assert_eq!(parse_image_size("  "), DEFAULT_IMAGE_SIZE);
+        assert_eq!(parse_image_size("wide"), DEFAULT_IMAGE_SIZE);
+        assert_eq!(parse_image_size("-5"), DEFAULT_IMAGE_SIZE);
+    }
+
+    #[test]
+    fn image_size_is_clamped() {
+        assert_eq!(parse_image_size("250"), 250);
+        assert_eq!(parse_image_size("1"), MIN_IMAGE_SIZE);
+        assert_eq!(parse_image_size("99999"), MAX_IMAGE_SIZE);
     }
 }
