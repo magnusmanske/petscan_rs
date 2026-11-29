@@ -72,7 +72,13 @@ function AutoList(callback) {
     var h = "";
     var p = getUrlVars();
     if (me.mode == "creator") {
-      h += "<div class='autolist_subbox'><div tt='al_creator_mode'></div></div>";
+      h += "<div class='autolist_subbox'><div tt='al_creator_mode'></div>";
+      // The `mul` (multiple languages) label is used for every language
+      // without a label of its own. Off by default, since not every wiki
+      // wants it (issue #178).
+      h +=
+        "<label><input type='checkbox' id='al_add_mul_label' /> Add a <code>mul</code> (default) label</label>";
+      h += "</div>";
     }
     h += "<div class='autolist_subbox'>";
     h +=
@@ -117,36 +123,53 @@ function AutoList(callback) {
     $("#al_start_qs").click(function (e) {
       e.preventDefault();
       me.setupCommands();
-      let qs_commands = [];
-      let entity_letter =
-        autolist_wiki_server == "www.wikidata.org" ? "Q" : "M";
-      $.each(me.commands_todo, function (dummy, cmd) {
-        let qs = "";
-        if (cmd.mode == "create") {
-          qs = "CREATE";
-          qs += "||LAST|S" + output_wiki + '|"' + cmd.page + '"';
-          let lang = labelLanguage(output_wiki);
-          if (lang !== null) {
+      me.expandStatementDeletes().then(function (ok) {
+        if (!ok) return;
+        let qs_commands = [];
+        let entity_letter =
+          autolist_wiki_server == "www.wikidata.org" ? "Q" : "M";
+        $.each(me.commands_todo, function (dummy, cmd) {
+          let qs = "";
+          if (cmd.mode == "create") {
+            qs = "CREATE";
+            qs += "||LAST|S" + output_wiki + '|"' + cmd.page + '"';
             let the_label = $.trim(
               cmd.page.replace(/_/g, " ").replace(/\s*\(.+?\)\s*/, " "),
             ).replace(/^\S+:/, "");
-            qs += "||LAST|L" + lang + '|"' + the_label + '"';
+            let lang = labelLanguage(output_wiki);
+            if (lang !== null) {
+              qs += "||LAST|L" + lang + '|"' + the_label + '"';
+            }
+            if ($("#al_add_mul_label").prop("checked") && the_label !== "") {
+              qs += "||LAST|Lmul|" + '"' + the_label + '"';
+            }
+          } else if (cmd.mode == "desc") {
+            qs = "LAST|D" + cmd.language + '|"' + cmd.value + '"';
+          } else if (
+            cmd.mode == "delete" &&
+            typeof cmd.value == "undefined"
+          ) {
+            // Removing *all* statements of a property needs one command per
+            // statement (QuickStatements has no property-wide removal). The
+            // statement IDs were resolved by expandStatementDeletes().
+            $.each(cmd.statement_ids || [], function (dummy, id) {
+              qs_commands.push("-STATEMENT|" + id);
+            });
+            return;
+          } else {
+            if (cmd.mode == "delete") qs = "-";
+            if (/^create_item_/.test(cmd.q)) qs += "LAST";
+            else qs += entity_letter + cmd.q;
+            qs += "|" + cmd.prop;
+            if (typeof cmd.value != "undefined") qs += "|" + cmd.value;
           }
-        } else if (cmd.mode == "desc") {
-          qs = "LAST|D" + cmd.language + '|"' + cmd.value + '"';
-        } else {
-          if (cmd.mode == "delete") qs = "-";
-          if (/^create_item_/.test(cmd.q)) qs += "LAST";
-          else qs += entity_letter + cmd.q;
-          qs += "|" + cmd.prop;
-          if (typeof cmd.value != "undefined") qs += "|" + cmd.value;
-        }
 
-        qs_commands.push(qs);
+          qs_commands.push(qs);
+        });
+        let s = qs_commands.join("||");
+        $("#qs_commands").val(s);
+        $("#qs_form").submit();
       });
-      let s = qs_commands.join("||");
-      $("#qs_commands").val(s);
-      $("#qs_form").submit();
     });
 
     $("#al_do_check_all").click(function (e) {
@@ -170,6 +193,75 @@ function AutoList(callback) {
     $("#al_commands").keyup(function () {
       me.commandsHaveChanged();
     });
+  };
+
+  // QuickStatements can only remove a statement when its value (or statement
+  // ID) is given. `-P31` in the box means "remove every P31", so resolve the
+  // claims of each selected item and attach their statement IDs (issue #189).
+  this.expandStatementDeletes = function () {
+    var me = this;
+    var needs = {};
+    $.each(me.commands_todo, function (dummy, cmd) {
+      if (cmd.mode != "delete" || typeof cmd.value != "undefined") return;
+      if (/^create_item_/.test(cmd.q)) return; // nothing exists yet
+      (needs[cmd.q] = needs[cmd.q] || []).push(cmd);
+    });
+    var ids = Object.keys(needs);
+    if (ids.length === 0) return Promise.resolve(true);
+
+    var is_wikidata = autolist_wiki_server == "www.wikidata.org";
+    var entity_prefix = is_wikidata ? "Q" : "M";
+    var api = is_wikidata
+      ? "https://www.wikidata.org/w/api.php"
+      : "https://commons.wikimedia.org/w/api.php";
+
+    var batches = [];
+    for (var i = 0; i < ids.length; i += 50) batches.push(ids.slice(i, i + 50));
+
+    return batches.reduce(function (promise, batch) {
+      return promise.then(function (ok) {
+        if (!ok) return false;
+        var url =
+          api +
+          "?action=wbgetentities&format=json&origin=*&props=claims&ids=" +
+          encodeURIComponent(
+            batch
+              .map(function (q) {
+                return entity_prefix + q;
+              })
+              .join("|"),
+          );
+        return fetch(url)
+          .then(function (r) {
+            if (!r.ok) throw new Error("HTTP " + r.status);
+            return r.json();
+          })
+          .then(function (d) {
+            var entities = (d && d.entities) || {};
+            batch.forEach(function (q) {
+              var claims =
+                ((entities[entity_prefix + q] || {}).claims || {});
+              needs[q].forEach(function (cmd) {
+                cmd.statement_ids = (claims[cmd.prop.toUpperCase()] || [])
+                  .map(function (claim) {
+                    return claim.id;
+                  })
+                  .filter(function (id) {
+                    return typeof id == "string" && id !== "";
+                  });
+              });
+            });
+            return true;
+          })
+          .catch(function (e) {
+            alert(
+              "Could not look up the statements to remove: " +
+                (e && e.message ? e.message : e),
+            );
+            return false;
+          });
+      });
+    }, Promise.resolve(true));
   };
 
   this.commandsHaveChanged = function () {
