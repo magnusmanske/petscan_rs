@@ -651,7 +651,10 @@ impl Platform {
     // ─── Subpages ─────────────────────────────────────────────────────────────
 
     /// Queries the wiki DB and adds subpages of every entry in `result`.
-    async fn add_subpages_from_db(&self, result: &PageList) -> Result<()> {
+    ///
+    /// Also used by the manual source when `subpages_as_source` is set, so
+    /// that the other filters see the subpages (issue #81).
+    pub(crate) async fn add_subpages_from_db(&self, result: &PageList) -> Result<()> {
         let title_ns = result.to_titles_namespaces();
         let limit = self.state.max_result_entries();
         let wiki = result
@@ -1281,9 +1284,31 @@ impl Platform {
 
     // ─── Wikidata property/item filter ────────────────────────────────────────
 
+    /// Split a comma-separated `Q…`/`P…` list into per-item/property
+    /// existence subqueries over the current item's links.
+    fn wikidata_prop_item_use_parts(list: &str) -> Vec<SQLtuple> {
+        list.split_terminator(',')
+            .filter_map(|s| {
+                let s = s.trim();
+                match s.chars().next() {
+                    Some('Q') => Some(SQLtuple(
+                        "(SELECT * FROM pagelinks,linktarget WHERE pl_target_id=lt_id AND pl_from=page_id AND lt_namespace=0 AND lt_title=?)".to_string(),
+                        vec![s.into()],
+                    )),
+                    Some('P') => Some(SQLtuple(
+                        "(SELECT * FROM pagelinks,linktarget WHERE pl_target_id=lt_id AND pl_from=page_id AND lt_namespace=120 AND lt_title=?)".to_string(),
+                        vec![s.into()],
+                    )),
+                    _ => None,
+                }
+            })
+            .collect()
+    }
+
     /// Builds the `sql_post` snippet that encodes all Wikidata property/item filters.
     fn build_filter_wikidata_sql_post(
         parts: &[SQLtuple],
+        parts_not: &[SQLtuple],
         filters: &WikidataItemFilters,
         wpiu: &str,
     ) -> SQLtuple {
@@ -1314,6 +1339,13 @@ impl Platform {
         }
         if filters.no_sitelinks {
             sql_post.0 += " AND EXISTS (SELECT * FROM page_props WHERE page_id=pp_page AND pp_propname='wb-sitelinks' AND pp_sortkey=0)";
+        }
+
+        // A second list that must *not* be used, independent of `wpiu`
+        // (issue #136). This is the "all of one set, none of another" case.
+        for sql in parts_not {
+            sql_post.0 += &format!(" AND NOT EXISTS {}", sql.0);
+            sql_post.1.append(&mut sql.1.to_owned());
         }
 
         if !parts.is_empty() {
@@ -1358,9 +1390,9 @@ impl Platform {
         };
         let wpiu = self.get_param_default("wpiu", "any");
         let list = self.get_param_blank("wikidata_prop_item_use");
-        let list = list.trim().to_string();
+        let list_not = self.get_param_blank("wikidata_prop_item_use_not");
 
-        if list.is_empty() && filters.is_empty() {
+        if list.trim().is_empty() && list_not.trim().is_empty() && filters.is_empty() {
             return Ok(());
         }
 
@@ -1377,22 +1409,10 @@ impl Platform {
         }
 
         // Build per-item/property existence subqueries
-        let parts = list
-            .split_terminator(',')
-            .filter_map(|s| match s.chars().next() {
-                Some('Q') => Some(SQLtuple(
-                    "(SELECT * FROM pagelinks,linktarget WHERE pl_target_id=lt_id AND pl_from=page_id AND lt_namespace=0 AND lt_title=?)".to_string(),
-                    vec![s.into()],
-                )),
-                Some('P') => Some(SQLtuple(
-                    "(SELECT * FROM pagelinks,linktarget WHERE pl_target_id=lt_id AND pl_from=page_id AND lt_namespace=120 AND lt_title=?)".to_string(),
-                    vec![s.into()],
-                )),
-                _ => None,
-            })
-            .collect::<Vec<SQLtuple>>();
+        let parts = Self::wikidata_prop_item_use_parts(&list);
+        let parts_not = Self::wikidata_prop_item_use_parts(&list_not);
 
-        let sql_post = Self::build_filter_wikidata_sql_post(&parts, &filters, &wpiu);
+        let sql_post = Self::build_filter_wikidata_sql_post(&parts, &parts_not, &filters, &wpiu);
 
         let batches: Vec<SQLtuple> = result
             .to_sql_batches(PAGE_BATCH_SIZE)
@@ -1872,8 +1892,12 @@ mod tests {
 
     #[test]
     fn test_build_filter_wikidata_sql_post_empty() {
-        let sql =
-            Platform::build_filter_wikidata_sql_post(&[], &WikidataItemFilters::default(), "any");
+        let sql = Platform::build_filter_wikidata_sql_post(
+            &[],
+            &[],
+            &WikidataItemFilters::default(),
+            "any",
+        );
         assert!(sql.0.is_empty());
         assert!(sql.1.is_empty());
     }
@@ -1884,7 +1908,7 @@ mod tests {
             min_statements: Some(3),
             ..Default::default()
         };
-        let sql = Platform::build_filter_wikidata_sql_post(&[], &filters, "any");
+        let sql = Platform::build_filter_wikidata_sql_post(&[], &[], &filters, "any");
         assert_eq!(
             sql.0,
             " AND EXISTS (SELECT * FROM page_props WHERE page_id=pp_page \
@@ -1902,7 +1926,7 @@ mod tests {
             max_identifiers: Some(7),
             ..Default::default()
         };
-        let sql = Platform::build_filter_wikidata_sql_post(&[], &filters, "any");
+        let sql = Platform::build_filter_wikidata_sql_post(&[], &[], &filters, "any");
         assert_eq!(
             sql.0,
             " AND EXISTS (SELECT * FROM page_props WHERE page_id=pp_page \
@@ -1916,7 +1940,7 @@ mod tests {
             no_statements: true,
             ..Default::default()
         };
-        let sql = Platform::build_filter_wikidata_sql_post(&[], &filters, "any");
+        let sql = Platform::build_filter_wikidata_sql_post(&[], &[], &filters, "any");
         // `no_statements=true` adds the canonical NOT-EXISTS clause that
         // checks for `pp_sortkey=0` on the `wb-claims` row. Pin both the
         // table reference and the sortkey check.
@@ -1930,6 +1954,20 @@ mod tests {
             "expected wb-claims reference in: {}",
             sql.0
         );
+    }
+
+    #[test]
+    fn test_build_filter_wikidata_sql_post_excluded_parts() {
+        let parts_not = Platform::wikidata_prop_item_use_parts("Q5, P31");
+        assert_eq!(parts_not.len(), 2);
+        let sql = Platform::build_filter_wikidata_sql_post(
+            &[],
+            &parts_not,
+            &WikidataItemFilters::default(),
+            "any",
+        );
+        assert!(sql.0.contains("AND NOT EXISTS (SELECT * FROM pagelinks"));
+        assert_eq!(sql.1.len(), 2);
     }
 
     // ─── build_creator_sql_batch ──────────────────────────────────────────────

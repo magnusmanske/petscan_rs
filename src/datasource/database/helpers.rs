@@ -130,9 +130,16 @@ pub(super) fn links_from_subquery(input: &[String], api: &Api) -> SQLtuple {
         if !sql.1.is_empty() {
             sql.0 += " ) OR ( ";
         }
+        // Wiki links (`[[Foo]]`) …
         sql.0 += "( SELECT p_to.page_id FROM page p_to,page p_from,pagelinks,linktarget WHERE pl_target_id=lt_id AND p_from.page_namespace=";
         sql.0 += &nsgroup.0.to_string();
         sql.0 += "  AND p_from.page_id=pl_from AND lt_namespace=p_to.page_namespace AND lt_title=p_to.page_title AND p_from.page_title";
+        sql_in(nsgroup.1, &mut sql);
+        // … and embedded files, including gallery images (issue #166). Those
+        // are only in `imagelinks`, never in `pagelinks`.
+        sql.0 += " ) OR ( SELECT p_to.page_id FROM page p_to,page p_from,imagelinks,linktarget WHERE il_target_id=lt_id AND p_from.page_namespace=";
+        sql.0 += &nsgroup.0.to_string();
+        sql.0 += "  AND p_from.page_id=il_from AND lt_namespace=p_to.page_namespace AND lt_title=p_to.page_title AND p_from.page_title";
         sql_in(nsgroup.1, &mut sql);
         sql.0 += " )";
     }

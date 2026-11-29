@@ -39,6 +39,9 @@ const NEGATIVE_CATEGORY_BATCH_SIZE: usize = MAX_CATEGORY_BATCH_SIZE * 10;
 /// clause and the cluster it can run on cannot drift apart.
 const TEMPLATELINKS: &[&str] = &["templatelinks", "linktarget"];
 const PAGELINKS: &[&str] = &["pagelinks", "linktarget"];
+/// `links_from` also follows file embeds (`imagelinks`), so its clauses need
+/// that table too. It lives in the same links cluster as `pagelinks`.
+const PAGELINKS_WITH_IMAGES: &[&str] = &["pagelinks", "linktarget", "imagelinks"];
 const PAGE_PROPS: &[&str] = &["page_props"];
 const REVISION: &[&str] = &["revision"];
 const REVISION_ACTOR: &[&str] = &["revision", "actor"];
@@ -2053,7 +2056,7 @@ impl SourceDatabase {
         let mut push = |prefix: &str, titles: &[String]| {
             let mut sql = sql_text(prefix);
             super::append_sql(&mut sql, helpers::links_from_subquery(titles, api));
-            filters.push(PAGELINKS, sql);
+            filters.push(PAGELINKS_WITH_IMAGES, sql);
         };
 
         // Links from all

@@ -40,6 +40,12 @@ impl DataSource for SourceManual {
                 }
             })
             .for_each(|entry| ret.add_entry(entry));
+        // Normally subpages are added after filtering, as extra output. With
+        // `subpages_as_source` the user wants them to go through the same
+        // filters as the listed pages (issue #81).
+        if platform.has_param("subpages_as_source") {
+            platform.add_subpages_from_db(&ret).await?;
+        }
         Ok(ret)
     }
 }

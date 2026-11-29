@@ -915,15 +915,25 @@ impl PageList {
     }
 
     pub fn regexp_filter(&self, regexp: &str) {
+        // A leading `!` negates the filter, so `!^Wayside.*$` keeps everything
+        // that does *not* match (issue #66). The Rust regex crate has no
+        // look-around, hence this explicit syntax rather than `(?!…)`.
+        let (regexp, negate) = match regexp.strip_prefix('!') {
+            Some(rest) => (rest, true),
+            None => (regexp, false),
+        };
         let regexp_all = "^".to_string() + regexp + "$";
         let is_wikidata = self.is_wikidata();
         if let Ok(re) = Regex::new(&regexp_all) {
-            self.retain_entries(&|entry: &PageListEntry| match is_wikidata {
-                true => match &entry.get_wikidata_label() {
-                    Some(s) => re.is_match(s.as_str()),
-                    None => false,
-                },
-                false => re.is_match(entry.title().pretty()),
+            self.retain_entries(&|entry: &PageListEntry| {
+                let matched = match is_wikidata {
+                    true => match &entry.get_wikidata_label() {
+                        Some(s) => re.is_match(s.as_str()),
+                        None => false,
+                    },
+                    false => re.is_match(entry.title().pretty()),
+                };
+                matched != negate
             });
         }
     }
@@ -1423,6 +1433,35 @@ mod tests {
 
         pl.regexp_filter("Magnus.*");
         assert_eq!(pl.len(), 2);
+    }
+
+    #[test]
+    fn test_regexp_filter_negated() {
+        let pl = PageList::new_from_wiki("enwiki");
+        pl.add_entry(make_entry("Magnus_Manske", 0));
+        pl.add_entry(make_entry("Count_von_Count", 0));
+        pl.add_entry(make_entry("Magnus_Something", 0));
+
+        // Leading `!` keeps everything that does *not* match.
+        pl.regexp_filter("!Magnus.*");
+        assert_eq!(pl.len(), 1);
+        assert_eq!(pl.as_vec()[0].title().pretty(), "Count von Count");
+    }
+
+    #[test]
+    fn test_regexp_filter_negated_full_anchors_still_apply() {
+        let pl = PageList::new_from_wiki("enwiki");
+        pl.add_entry(make_entry("Wayside crosses", 0));
+        pl.add_entry(make_entry("Wayside crosses (sculpture)", 0));
+
+        // The pattern is anchored at both ends, so only the exact title is
+        // excluded; negation then keeps the longer one.
+        pl.regexp_filter("!^Wayside crosses$");
+        assert_eq!(pl.len(), 1);
+        assert_eq!(
+            pl.as_vec()[0].title().pretty(),
+            "Wayside crosses (sculpture)"
+        );
     }
 
     #[tokio::test]
