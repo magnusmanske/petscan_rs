@@ -82,6 +82,23 @@
 			width: 100%;
 		}
 
+		th.sortable {
+			cursor: pointer;
+			user-select: none;
+		}
+
+		th.sortable:hover {
+			background-color: rgba(0, 0, 0, .05);
+		}
+
+		th.sort-asc::after {
+			content: " ▲";
+		}
+
+		th.sort-desc::after {
+			content: " ▼";
+		}
+
 		div.thumbcard {
 			text-align: center;
 			max-height: 120px;
@@ -732,6 +749,15 @@
 								</div>
 							</div>
 
+							<!-- Plain label: tooltranslate has no key for this yet. -->
+							<div class="form-group row">
+								<label class="col-sm-2 form-control-label"></label>
+								<div class="col-sm-10">
+									<label><input type='checkbox' name='subpages_as_source' value='1' />
+										<span>Treat subpages of the manual list as source pages (apply the other filters to them)</span></label>
+								</div>
+							</div>
+
 
 							<div class="form-group row">
 								<label class="col-sm-2 form-control-label" tt="common_wiki"></label>
@@ -809,6 +835,18 @@
 												tt='wpiu_uses_all'></span></label></div>
 									<div class="radio-inline"><label><input type="radio" name="wpiu" value="none"><span
 												tt='wpiu_uses_none'></span></label></div>
+								</div>
+							</div>
+
+							<!-- Plain label: tooltranslate has no key for this yet. -->
+							<div class="form-group row">
+								<label class="col-sm-2 form-control-label">Does not use</label>
+								<div class="col-sm-4">
+									<input type='text' name='wikidata_prop_item_use_not' class='form-control'
+										placeholder='Q1234,P31' />
+								</div>
+								<div class="col-sm-6">
+									<div class='smaller'>Exclude items that use any of these items/properties.</div>
 								</div>
 							</div>
 
@@ -1108,6 +1146,8 @@
 											tt='file_usage_data_ns0'></span></label>
 									<label><input type='checkbox' name='thumbnails_in_wiki_output' /> <span
 											tt='thumbnails_in_wiki_output'></span></label>
+									<label><input type='checkbox' name='wikitext_no_pipe' />
+										<span>Wikitext output: omit the trailing <code>|</code> in wikilinks</span></label>
 								</div>
 							</div>
 
@@ -1160,6 +1200,7 @@
 								</div>
 								<div class="col-sm-6">
 									<span tt='regexp_filter_note'></span>
+									<div class='smaller'>Prefix the expression with <code>!</code> to keep only titles that do <em>not</em> match.</div>
 								</div>
 							</div>
 
@@ -1214,6 +1255,21 @@
 								<div class="col-sm-4">
 									<input type='number' name='output_offset' class='form-control' min='0'
 										placeholder='Results to skip before the limit' />
+								</div>
+							</div>
+
+							<div class="form-group row">
+								<!-- Plain label: tooltranslate has no key for this yet. -->
+								<label class="col-sm-2 form-control-label">Image size</label>
+								<div class="col-sm-4">
+									<div class="input-group">
+										<input type='number' name='image_size' class='form-control' min='20'
+											max='1000' placeholder='120' />
+										<div class="input-group-append">
+											<div class="input-group-text">px</div>
+										</div>
+									</div>
+									<div class='smaller'>Width of result-list images (default 120).</div>
 								</div>
 							</div>
 
