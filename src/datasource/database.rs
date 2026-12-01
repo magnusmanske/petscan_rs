@@ -963,7 +963,7 @@ impl SourceDatabase {
         &self,
         base_cluster: DbCluster,
         link_count_sql: &str,
-        category_batch: &[Vec<String>],
+        category_batch: &[&[String]],
         seed: Option<&[u32]>,
     ) -> SQLtuple {
         let seed = seed.map_or(String::new(), |ids| {
@@ -978,7 +978,7 @@ impl SourceDatabase {
                 sql.0 = page_select_prefix(base_cluster);
                 sql.0 += link_count_sql;
                 sql.0 += &format!(" FROM ( {subquery} IN (");
-                super::append_sql(&mut sql, super::prep_quote(&category_batch[0]));
+                super::append_sql(&mut sql, super::prep_quote(category_batch[0]));
                 sql.0 += ")) cl0";
                 for (a, item) in category_batch.iter().enumerate().skip(1) {
                     sql.0 += &format!(" INNER JOIN categorylinks cl{a} ON cl0.cl_from=cl{a}.cl_from
@@ -1276,7 +1276,7 @@ impl SourceDatabase {
         params: &DsdbParams,
         state: &AppState,
     ) -> Result<PageList> {
-        let queries = self.category_queries(params);
+        let queries = self.category_queries(params)?;
         Platform::profile(
             "DSDB::get_pages [primary:categories] BATCHES begin",
             Some(queries.len()),
@@ -1572,20 +1572,20 @@ impl SourceDatabase {
         }
 
         let queries = match params.primary {
-            Primary::Categories => self.category_queries(&params),
+            Primary::Categories => self.category_queries(&params)?,
             _ => Self::base_queries(&params),
         };
         self.run_base_queries_keyed(state, &params, queries, limit, limits)
             .await
     }
 
-    fn category_queries(&self, params: &DsdbParams) -> Vec<SQLtuple> {
+    fn category_queries(&self, params: &DsdbParams) -> Result<Vec<SQLtuple>> {
         let category_batches = if self.params.use_new_category_mode {
-            helpers::iterate_category_batches(&self.cat_pos, 0)
+            helpers::iterate_category_batches(&self.cat_pos)?
         } else {
-            vec![self.cat_pos.to_owned()]
+            vec![self.cat_pos.iter().map(Vec::as_slice).collect()]
         };
-        category_batches
+        Ok(category_batches
             .iter()
             .flat_map(|category_batch| {
                 params.seed_chunks().into_iter().map(|seed| {
@@ -1597,7 +1597,7 @@ impl SourceDatabase {
                     )
                 })
             })
-            .collect()
+            .collect())
     }
 
     /// Collects every filter clause the query's parameters ask for.
@@ -2999,10 +2999,11 @@ mod tests {
     #[test]
     fn sql_category_batch_subset_self_joins_each_group() {
         let db = snapshot_db(|p| p.combine = CombineMode::Subset);
-        let batch = vec![
+        let batch = [
             vec!["Births_1974".to_string()],
             vec!["Bioinformaticians".to_string(), "Geneticists".to_string()],
         ];
+        let batch: Vec<&[String]> = batch.iter().map(Vec::as_slice).collect();
         let sql = db.category_batch_sql(DbCluster::Core, ",0 AS link_count", &batch, None);
         assert_eq!(
             norm(&sql.0),
@@ -3020,7 +3021,8 @@ mod tests {
     #[test]
     fn sql_category_batch_seed_restricts_the_members_sub_select() {
         let db = snapshot_db(|p| p.combine = CombineMode::Subset);
-        let batch = vec![vec!["Births_1974".to_string()]];
+        let batch = [vec!["Births_1974".to_string()]];
+        let batch: Vec<&[String]> = batch.iter().map(Vec::as_slice).collect();
         let sql = db.category_batch_sql(DbCluster::Links, "", &batch, Some(&[7, 42]));
         // Inside the sub-select, ahead of the title list: the server then
         // probes the seed pages' categories rather than every member of the
@@ -3038,10 +3040,11 @@ mod tests {
     #[test]
     fn sql_category_batch_union_merges_and_dedups() {
         let db = snapshot_db(|p| p.combine = CombineMode::Union);
-        let batch = vec![
+        let batch = [
             vec!["Chemistry".to_string(), "Biology".to_string()],
             vec!["Biology".to_string()],
         ];
+        let batch: Vec<&[String]> = batch.iter().map(Vec::as_slice).collect();
         let sql = db.category_batch_sql(DbCluster::Core, ",0 AS link_count", &batch, None);
         // Dedup goes through a HashSet, so the bound-title order is
         // unspecified — pin the SQL shape and the value count only.

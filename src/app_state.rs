@@ -725,6 +725,8 @@ pub enum InputError {
     UnknownOutputWikiType(String),
     /// The `source_combination` expression exceeded the parser's length limit.
     CombinationTooLong,
+    /// The category trees produced too many SQL batches to run in one query.
+    TooManyCategoryBatches,
 }
 
 // `Debug` here mirrors the message this error had before it became typed
@@ -739,6 +741,11 @@ impl std::fmt::Display for InputError {
                 write!(f, "Unknown output wiki type '{kind}'")
             }
             Self::CombinationTooLong => write!(f, "The source_combination expression is too long"),
+            Self::TooManyCategoryBatches => write!(
+                f,
+                "The category selection is too large to process in one query; \
+                 reduce the category depth or the number of categories"
+            ),
         }
     }
 }
@@ -1169,6 +1176,8 @@ mod tests {
             InputError::NoDataSource,
             InputError::BadWiki(None),
             InputError::UnknownOutputWikiType("commons".to_string()),
+            InputError::CombinationTooLong,
+            InputError::TooManyCategoryBatches,
         ] {
             let error = anyhow::Error::new(input);
             assert_eq!(AppError::classify_anyhow(&error), AppError::BadRequest);

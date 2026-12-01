@@ -5,6 +5,7 @@
 //! focused on stateful query construction and to make the helpers
 //! unit-testable without a database.
 
+use crate::app_state::InputError;
 use crate::datasource::{SQLtuple, append_sql, prep_quote};
 use std::collections::HashMap;
 use wikimisc::mediawiki::api::{Api, NamespaceID};
@@ -18,6 +19,16 @@ use super::SourceDatabaseCatDepth;
 /// than 'max_allowed_packet'`; 2 500 keeps us safely under that bound while
 /// minimising round-trips for deep category traversals.
 pub(super) const MAX_CATEGORY_BATCH_SIZE: usize = 2500;
+
+/// The most batch combinations one category query may produce. Deep trees on
+/// many root categories otherwise multiply into millions of combinations, and
+/// building them exhausts memory before the first database round-trip.
+const MAX_CATEGORY_BATCH_COMBINATIONS: usize = 1000;
+
+/// The most category titles one query may bind across all its batches. Bounds
+/// the memory the pre-built SQL statements take, even when the combination
+/// count alone stays under [`MAX_CATEGORY_BATCH_COMBINATIONS`].
+const MAX_CATEGORY_BATCH_PARAMS: usize = 2_000_000;
 
 /// Parse the `Foo|3` / `Foo` / `Foo|-1` category-with-depth syntax used in
 /// PetScan's `categories=` field.
@@ -302,27 +313,62 @@ pub(super) fn subcategories_query(
 
 /// Build a cross-product of category batches, chunked by
 /// [`MAX_CATEGORY_BATCH_SIZE`] × 10 to stay under `MySQL`'s packet limit.
-/// Recursive: each call peels one positional slot off `categories` and
-/// combines its chunks with the recursive result of the remainder.
+///
+/// Each combination holds slices into `categories`, so the result stays small;
+/// only the SQL built from it binds the category titles. The cross-product can
+/// still grow exponentially (a deep tree on every root category), so this
+/// refuses queries whose combinations would not fit in memory with
+/// [`InputError::TooManyCategoryBatches`].
 pub(super) fn iterate_category_batches(
     categories: &[Vec<String>],
+) -> Result<Vec<Vec<&[String]>>, anyhow::Error> {
+    if categories.is_empty() {
+        return Ok(vec![]);
+    }
+    let chunks: Vec<Vec<&[String]>> = categories
+        .iter()
+        .map(|group| group.chunks(MAX_CATEGORY_BATCH_SIZE * 10).collect())
+        .collect();
+
+    let combinations = chunks
+        .iter()
+        .try_fold(1_usize, |count, group| count.checked_mul(group.len()));
+    // Every combination binds at most one chunk (≤ the chunk size) per group.
+    let params_upper = combinations.and_then(|combinations| {
+        let max_per_combination: usize = categories
+            .iter()
+            .map(|group| group.len().min(MAX_CATEGORY_BATCH_SIZE * 10))
+            .sum();
+        combinations.checked_mul(max_per_combination)
+    });
+    match combinations.zip(params_upper) {
+        Some((combinations, params))
+            if combinations <= MAX_CATEGORY_BATCH_COMBINATIONS
+                && params <= MAX_CATEGORY_BATCH_PARAMS =>
+        {
+            Ok(combine_category_chunks(&chunks, 0))
+        }
+        _ => Err(InputError::TooManyCategoryBatches.into()),
+    }
+}
+
+/// The cross-product of the per-group chunks, as references into `chunks`.
+fn combine_category_chunks<'a>(
+    chunks: &[Vec<&'a [String]>],
     start: usize,
-) -> Vec<Vec<Vec<String>>> {
-    let mut ret: Vec<Vec<Vec<String>>> = vec![];
-    categories[start]
-        .chunks(MAX_CATEGORY_BATCH_SIZE * 10)
-        .for_each(|c| {
-            if start + 1 >= categories.len() {
-                ret.push(vec![c.to_vec()]);
-                return;
-            }
-            let tmp = iterate_category_batches(categories, start + 1);
-            for t in &tmp {
-                let mut to_add = vec![c.to_vec()];
-                to_add.append(&mut t.clone());
-                ret.push(to_add);
-            }
-        });
+) -> Vec<Vec<&'a [String]>> {
+    if start >= chunks.len() {
+        return vec![vec![]];
+    }
+    let mut ret = vec![];
+    for chunk in &chunks[start] {
+        for rest in combine_category_chunks(chunks, start + 1) {
+            let mut combination = Vec::with_capacity(rest.len() + 1);
+            combination.push(*chunk);
+            combination.extend(rest);
+            ret.push(combination);
+        }
+    }
     ret
 }
 
@@ -571,11 +617,11 @@ mod tests {
     #[test]
     fn iterate_category_batches_single_slot() {
         let categories = vec![vec!["a".to_string(), "b".to_string()]];
-        let batches = iterate_category_batches(&categories, 0);
+        let batches = iterate_category_batches(&categories).unwrap();
         // Single positional slot, both fit in one chunk → one outer batch
         // containing one chunk of two items.
         assert_eq!(batches.len(), 1);
-        assert_eq!(batches[0], vec![vec!["a".to_string(), "b".to_string()]]);
+        assert_eq!(batches[0], vec![categories[0].as_slice()]);
     }
 
     #[test]
@@ -585,13 +631,38 @@ mod tests {
             vec!["x1".to_string()],
             vec!["y1".to_string(), "y2".to_string()],
         ];
-        let batches = iterate_category_batches(&categories, 0);
+        let batches = iterate_category_batches(&categories).unwrap();
         assert_eq!(batches.len(), 1);
         // Both ys fit in the same chunk; one outer combo:
         //   [ chunk_of_x: [x1], chunk_of_y: [y1, y2] ]
         assert_eq!(batches[0].len(), 2);
-        assert_eq!(batches[0][0], vec!["x1".to_string()]);
-        assert_eq!(batches[0][1], vec!["y1".to_string(), "y2".to_string()]);
+        assert_eq!(batches[0][0], categories[0].as_slice());
+        assert_eq!(batches[0][1], categories[1].as_slice());
+    }
+
+    #[test]
+    fn iterate_category_batches_cross_products_chunks() {
+        let chunk_size = MAX_CATEGORY_BATCH_SIZE * 10;
+        let group = |prefix: &str| -> Vec<String> {
+            (0..=chunk_size).map(|i| format!("{prefix}{i}")).collect()
+        };
+        let categories = vec![group("a"), group("b")];
+        let batches = iterate_category_batches(&categories).unwrap();
+        // Two chunks per group → 2×2 combinations, each referencing one chunk
+        // from either group.
+        assert_eq!(batches.len(), 4);
+        assert!(batches.iter().all(|batch| batch.len() == 2));
+    }
+
+    #[test]
+    fn iterate_category_batches_rejects_pathological_cross_product() {
+        let chunk_size = MAX_CATEGORY_BATCH_SIZE * 10;
+        // 11 groups with two chunks each → 2^11 combinations, above the cap.
+        let categories: Vec<Vec<String>> = (0..11)
+            .map(|g| (0..=chunk_size).map(|i| format!("g{g}c{i}")).collect())
+            .collect();
+        let err = iterate_category_batches(&categories).unwrap_err();
+        assert!(err.to_string().contains("category"), "got: {err}");
     }
 
     #[test]
