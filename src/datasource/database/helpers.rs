@@ -124,41 +124,58 @@ pub(super) fn group_link_list_by_namespace(
 }
 
 pub(super) fn links_from_subquery(input: &[String], api: &Api) -> SQLtuple {
+    links_from_groups(&group_link_list_by_namespace(input, api))
+}
+
+/// Build the linked-from subquery from titles already grouped by namespace.
+///
+/// The members are `UNION`ed rather than `OR`ed: the result is used as the
+/// subquery of `p.page_id IN (…)`, and `(SELECT …) OR (SELECT …)` would be
+/// parsed as scalar subqueries that each have to return a single row
+/// (issue #216).
+fn links_from_groups(groups: &HashMap<NamespaceID, Vec<String>>) -> SQLtuple {
     let mut sql: SQLtuple = SQLtuple("(".to_string(), vec![]);
-    let nslist = group_link_list_by_namespace(input, api);
-    for nsgroup in &nslist {
-        if !sql.1.is_empty() {
-            sql.0 += " ) OR ( ";
+    let mut first = true;
+    for (namespace_id, titles) in groups {
+        if !first {
+            sql.0 += " UNION ";
         }
+        first = false;
         // Wiki links (`[[Foo]]`) …
-        sql.0 += "( SELECT p_to.page_id FROM page p_to,page p_from,pagelinks,linktarget WHERE pl_target_id=lt_id AND p_from.page_namespace=";
-        sql.0 += &nsgroup.0.to_string();
+        sql.0 += "SELECT p_to.page_id FROM page p_to,page p_from,pagelinks,linktarget WHERE pl_target_id=lt_id AND p_from.page_namespace=";
+        sql.0 += &namespace_id.to_string();
         sql.0 += "  AND p_from.page_id=pl_from AND lt_namespace=p_to.page_namespace AND lt_title=p_to.page_title AND p_from.page_title";
-        sql_in(nsgroup.1, &mut sql);
+        sql_in(titles, &mut sql);
         // … and embedded files, including gallery images (issue #166). Those
         // are only in `imagelinks`, never in `pagelinks`.
-        sql.0 += " ) OR ( SELECT p_to.page_id FROM page p_to,page p_from,imagelinks,linktarget WHERE il_target_id=lt_id AND p_from.page_namespace=";
-        sql.0 += &nsgroup.0.to_string();
+        sql.0 += " UNION SELECT p_to.page_id FROM page p_to,page p_from,imagelinks,linktarget WHERE il_target_id=lt_id AND p_from.page_namespace=";
+        sql.0 += &namespace_id.to_string();
         sql.0 += "  AND p_from.page_id=il_from AND lt_namespace=p_to.page_namespace AND lt_title=p_to.page_title AND p_from.page_title";
-        sql_in(nsgroup.1, &mut sql);
-        sql.0 += " )";
+        sql_in(titles, &mut sql);
     }
     sql.0 += ")";
     sql
 }
 
 pub(super) fn links_to_subquery(input: &[String], api: &Api) -> SQLtuple {
+    links_to_groups(&group_link_list_by_namespace(input, api))
+}
+
+/// Build the links-to subquery from titles already grouped by namespace.
+/// See [`links_from_groups`] for why the members are `UNION`ed.
+fn links_to_groups(groups: &HashMap<NamespaceID, Vec<String>>) -> SQLtuple {
     let mut sql: SQLtuple = SQLtuple("(".to_string(), vec![]);
-    let nslist = group_link_list_by_namespace(input, api);
-    for nsgroup in &nslist {
-        if !sql.1.is_empty() {
-            sql.0 += " ) OR ( ";
+    let mut first = true;
+    for (namespace_id, titles) in groups {
+        if !first {
+            sql.0 += " UNION ";
         }
-        sql.0 += "( SELECT DISTINCT pl_from FROM pagelinks,linktarget WHERE pl_target_id=lt_id AND lt_namespace=";
-        sql.0 += &nsgroup.0.to_string();
+        first = false;
+        sql.0 +=
+            "SELECT pl_from FROM pagelinks,linktarget WHERE pl_target_id=lt_id AND lt_namespace=";
+        sql.0 += &namespace_id.to_string();
         sql.0 += " AND lt_title";
-        sql_in(nsgroup.1, &mut sql);
-        sql.0 += " )";
+        sql_in(titles, &mut sql);
     }
     sql.0 += ")";
     sql
@@ -409,6 +426,47 @@ mod tests {
         );
         assert_eq!(sql.0, "WHERE x IN (?,?,?)");
         assert_eq!(sql.1.len(), 3);
+    }
+
+    fn ns_groups(entries: &[(NamespaceID, &[&str])]) -> HashMap<NamespaceID, Vec<String>> {
+        entries
+            .iter()
+            .map(|(id, titles)| (*id, titles.iter().map(|t| (*t).to_string()).collect()))
+            .collect()
+    }
+
+    #[test]
+    fn links_from_unions_links_and_embeds_instead_of_ors() {
+        let SQLtuple(sql, params) = links_from_groups(&ns_groups(&[(0, &["Foo"])]));
+        assert!(sql.starts_with("(SELECT"), "got: {sql}");
+        assert!(sql.ends_with(')'), "got: {sql}");
+        // `pagelinks` and `imagelinks` form one set-returning subquery.
+        assert_eq!(sql.matches("SELECT").count(), 2, "got: {sql}");
+        assert_eq!(sql.matches(" UNION ").count(), 1, "got: {sql}");
+        // `OR`ing them would make MySQL treat each as a scalar subquery
+        // needing a single row, which is the #216 regression.
+        assert!(!sql.contains(" OR "), "got: {sql}");
+        assert_eq!(params.len(), 2);
+    }
+
+    #[test]
+    fn links_from_unions_every_namespace_group() {
+        let SQLtuple(sql, params) =
+            links_from_groups(&ns_groups(&[(0, &["Foo", "Bar"]), (10, &["Baz"])]));
+        assert_eq!(sql.matches("SELECT").count(), 4, "got: {sql}");
+        assert_eq!(sql.matches(" UNION ").count(), 3, "got: {sql}");
+        assert!(!sql.contains(" OR "), "got: {sql}");
+        // Two titles in ns 0 and one in ns 10, bound once per link/embed query.
+        assert_eq!(params.len(), 6);
+    }
+
+    #[test]
+    fn links_to_unions_namespace_groups_instead_of_ors() {
+        let SQLtuple(sql, params) = links_to_groups(&ns_groups(&[(0, &["Foo"]), (10, &["Bar"])]));
+        assert_eq!(sql.matches("SELECT").count(), 2, "got: {sql}");
+        assert_eq!(sql.matches(" UNION ").count(), 1, "got: {sql}");
+        assert!(!sql.contains(" OR "), "got: {sql}");
+        assert_eq!(params.len(), 2);
     }
 
     #[test]
