@@ -255,7 +255,11 @@ impl RenderJSON {
     }
 
     fn get_query_string(platform: &Platform) -> String {
-        format!("{}/?{}", platform.state().tool_url(), platform.form_parameters())
+        format!(
+            "{}/?{}",
+            platform.state().tool_url(),
+            platform.form_parameters()
+        )
     }
 
     fn json_string(value: &str) -> String {

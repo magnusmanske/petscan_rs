@@ -140,7 +140,10 @@ impl Default for AppState {
 
 impl AppState {
     pub async fn new_from_config(config: &Config) -> Result<Self> {
-        let html_root = config.html_root.clone().unwrap_or_else(|| PathBuf::from("html"));
+        let html_root = config
+            .html_root
+            .clone()
+            .unwrap_or_else(|| PathBuf::from("html"));
         let main_page_path = html_root.join("index.html");
         let main_page_bytes = fs::read(&main_page_path)
             .map_err(|e| anyhow!("Could not read index.html file from disk: {e}"))?;
@@ -152,9 +155,9 @@ impl AppState {
 
         let (site_matrix, single_wiki, single_api_client) = match &config.single_wiki {
             Some(single) => {
-                let api = Api::new(&single.api).await.with_context(|| {
-                    format!("Can't talk to the wiki API at {}", single.api)
-                })?;
+                let api = Api::new(&single.api)
+                    .await
+                    .with_context(|| format!("Can't talk to the wiki API at {}", single.api))?;
                 (
                     single_site_matrix(single),
                     Some(single.database.clone()),
@@ -581,7 +584,11 @@ impl AppState {
 /// A site matrix with only the embedded deployment's wiki, so the existing
 /// form and link code keeps working without Wikidata.
 fn single_site_matrix(single: &crate::config::SingleWiki) -> SiteMatrix {
-    let name = if single.name.is_empty() { "Wiki" } else { &single.name };
+    let name = if single.name.is_empty() {
+        "Wiki"
+    } else {
+        &single.name
+    };
     SiteMatrix::from_value(
         serde_json::json!({
             "sitematrix": {
@@ -1410,5 +1417,4 @@ mod tests {
         assert_eq!(languages.len(), 1);
         assert_eq!(languages[0].wikis, vec!["my_wiki"]);
     }
-
 }

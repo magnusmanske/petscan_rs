@@ -142,14 +142,18 @@ struct SinglePools {
 impl SinglePools {
     fn new(single: &crate::config::SingleWiki, tool_schema: &str) -> Result<Self> {
         let build = |database: &str| {
-            CustomPool::builder(single.host.clone(), single.user.clone(), single.password.clone())
-                .port(single.port)
-                .database(database.to_string())
-                .pool_max(TOOL_DB_POOL_MAX)
-                .connect_timeout(DB_CONNECT_TIMEOUT)
-                .max_statement_time(SINGLE_QUERY_TIMEOUT)
-                .build()
-                .with_context(|| format!("Cannot set up the database pool for {database}"))
+            CustomPool::builder(
+                single.host.clone(),
+                single.user.clone(),
+                single.password.clone(),
+            )
+            .port(single.port)
+            .database(database.to_string())
+            .pool_max(TOOL_DB_POOL_MAX)
+            .connect_timeout(DB_CONNECT_TIMEOUT)
+            .max_statement_time(SINGLE_QUERY_TIMEOUT)
+            .build()
+            .with_context(|| format!("Cannot set up the database pool for {database}"))
         };
         Ok(Self {
             wiki: build(&single.database)?,
@@ -687,8 +691,10 @@ mod tests {
         .unwrap();
         let manager = DatabaseManager::new_from_config(&config).unwrap();
         assert!(manager.single.is_some());
-        assert_eq!(manager.cluster_for_tables("my_wiki", &["page"]).unwrap(), DbCluster::Core);
+        assert_eq!(
+            manager.cluster_for_tables("my_wiki", &["page"]).unwrap(),
+            DbCluster::Core
+        );
         assert!(manager.wiki_has_cluster("my_wiki", DbCluster::TermStore));
     }
-
 }
