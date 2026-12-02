@@ -1,7 +1,7 @@
 {
 "//credentials":"database servers and credentials come from replica.my.cnf, found via $TOOL_DATA_DIR or the home directory; see README",
 "//db_credentials_file":"optional: read them from this replica.my.cnf-style file instead, e.g. on Toolforge to use another tool account's credentials",
-"schema":"s51156__petscan",
+"schema":"s58303__petscan",
 "//http_port":"port to listen on; Toolforge web services must use 8000",
 "http_port":8000,
 "//restart_code":"secret accepted via ?restart=… to trigger a graceful drain; empty disables the endpoint",

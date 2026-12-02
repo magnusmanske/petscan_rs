@@ -11,6 +11,7 @@ pagepile = "0.1"
 anyhow = "1"
 regex = "1"
 chrono = "0.4"
+md5 = "0.7"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 url = "2"

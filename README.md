@@ -21,22 +21,13 @@ Docs: https://meta.wikimedia.org/wiki/PetScan/en
 
 Or tunnel to the tool's database on ToolsDB instead (`connect_test_sql.sh` does).
 
-```sql
-CREATE TABLE `query` (
-  `id` int(11) NOT NULL AUTO_INCREMENT,
-  `querystring` longtext DEFAULT NULL,
-  `created` varchar(100) DEFAULT NULL,
-  PRIMARY KEY (`id`)
-);
+Create the `query` table from [`docs/query-schema.sql`](docs/query-schema.sql):
 
-CREATE TABLE `started_queries` (
-  `id` int(11) NOT NULL AUTO_INCREMENT,
-  `querystring` longtext DEFAULT NULL,
-  `created` varchar(100) DEFAULT NULL,
-  `process_id` varchar(100) DEFAULT NULL,
-  PRIMARY KEY (`id`)
-);
+```bash
+mariadb --defaults-file=replica.my.cnf -P 3308 petscan < docs/query-schema.sql
 ```
+
+`started_queries` is no longer used; drop it if it exists.
 
 
 ### Forward replicas
@@ -140,19 +131,18 @@ from the `Procfile`. As the tool (`become petscan`):
    (the `Procfile` points `PETSCAN_CONFIG` there), with `"http_port": 8000`,
    the port Toolforge expects a web service on. Memory is tighter than on the
    VPS, so consider a lower `max_result_entries` (about 2 GB per million).
-2. For now PetScan keeps using the VPS's database account (tool account
-   `s51156`, whose ToolsDB holds `s51156__petscan`), not the `petscan` tool's
-   own. Copy its credentials into e.g. `/data/project/petscan/s51156.my.cnf`,
-   without `local` or `[tunnels]`, and set `"db_credentials_file"` in
-   `config.json` to that path. Without it, PetScan would use the credentials
-   Toolforge provides the `petscan` tool. `chmod 600` both files.
+2. The tool database is `s58303__petscan`, owned by the `petscan` tool's own
+   database account. Do not set `db_credentials_file`: both deployments use
+   the credentials Toolforge/Wikimedia provide. If the database is still
+   `s51156__petscan`, follow
+   [the migration guide](docs/query-db-migration.md) first.
 3. Push the code to GitHub, then run `./build.sh` to build the image and
    `./restart.sh` to (re)start the web service. Logs:
    `toolforge webservice buildservice logs -f`. The `Procfile` sets
-   `RUST_BACKTRACE=1`, so a panic arrives there with a backtrace; after an
-   abrupt exit (for example the container's memory limit), the next start
-   logs the queries the killed process was running (see
-   `src/previous_run.rs`).
+   `RUST_BACKTRACE=1`, so a panic arrives there with a backtrace. After an
+   abrupt exit, the next start reports how the previous process ended when
+   the deployment passes `PETSCAN_PREVIOUS_EXIT` (the VPS's `run.sh` does;
+   see `src/previous_run.rs`).
 
-While both deployments use the same database account, they share its limit
-of concurrent connections per replica.
+Both deployments use the same database account and share its limit of
+concurrent connections.

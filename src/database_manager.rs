@@ -416,7 +416,7 @@ impl DatabaseManager {
     }
 
     // ------------------------------------------------------------------
-    // Tool-DB query helpers (PSID, query logging)
+    // Tool-DB query helpers (PSID storage)
     // ------------------------------------------------------------------
 
     pub async fn get_query_from_psid(&self, psid: &str) -> Result<String> {
@@ -428,128 +428,79 @@ impl DatabaseManager {
 
         let rows = conn
             .exec_iter(
-                "SELECT querystring FROM query WHERE id=?",
+                "SELECT COALESCE(UNCOMPRESS(query_data),query_data) FROM `query` WHERE id=?",
                 mysql_async::Params::Positional(vec![MyValue::UInt(psid)]),
             )
             .await
             .map_err(|e| anyhow!(e))?
-            .map_and_drop(from_row::<Vec<u8>>)
+            .map_and_drop(from_row::<Option<Vec<u8>>>)
             .await
             .map_err(|e| anyhow!(e))?;
 
         match rows.first() {
-            Some(ret) => Ok(String::from_utf8_lossy(ret).into_owned()),
+            Some(Some(ret)) => Ok(String::from_utf8_lossy(ret).into_owned()),
+            Some(None) => Err(anyhow!("PSID {psid} has no query data")),
             None => Err(anyhow!("No such PSID in the database")),
         }
     }
 
-    pub async fn log_query_start(&self, query_string: &str) -> Result<u64> {
-        let now = query_log_timestamp();
-        let sql = (
-            "INSERT INTO `started_queries` (querystring,created,process_id) VALUES (?,?,?)"
-                .to_string(),
-            vec![
-                MyValue::Bytes(query_string.to_owned().into()),
-                MyValue::Bytes(now.into()),
-                MyValue::UInt(std::process::id().into()),
-            ],
-        );
-
-        let mut conn = self.get_tool_db_connection().await?;
-        conn.exec_drop(sql.0.as_str(), mysql_async::Params::Positional(sql.1))
-            .await
-            .map_err(|e| anyhow!(e))?;
-        conn.last_insert_id()
-            .ok_or_else(|| anyhow!("DatabaseManager::log_query_start: Could not insert"))
-    }
-
-    pub async fn log_query_end(&self, query_id: u64) -> Result<()> {
-        let sql = (
-            "DELETE FROM `started_queries` WHERE id=?",
-            vec![MyValue::UInt(query_id)],
-        );
-        self.get_tool_db_connection()
-            .await
-            .map_err(|e| anyhow!(e))?
-            .exec_drop(sql.0, mysql_async::Params::Positional(sql.1))
-            .await
-            .map_err(|e| anyhow!(e))
-    }
-
-    /// Removes and returns the `started_queries` rows a process left behind,
-    /// i.e. the queries it was running when it ended. `since` (the process's
-    /// start, in [`query_log_timestamp`] form) keeps the rows of an older
-    /// process that had the same PID out.
-    pub async fn take_orphaned_queries(&self, process_id: u32, since: &str) -> Result<Vec<String>> {
-        let params = vec![
-            MyValue::UInt(process_id.into()),
-            MyValue::Bytes(since.into()),
-        ];
-        let mut conn = self.get_tool_db_connection().await?;
-        let queries = conn
-            .exec_iter(
-                "SELECT querystring FROM `started_queries` WHERE process_id=? AND created>=?",
-                mysql_async::Params::Positional(params.clone()),
-            )
-            .await?
-            .map_and_drop(|row| String::from_utf8_lossy(&from_row::<Vec<u8>>(row)).into_owned())
-            .await?;
-        conn.exec_drop(
-            "DELETE FROM `started_queries` WHERE process_id=? AND created>=?",
-            mysql_async::Params::Positional(params),
-        )
-        .await?;
-        Ok(queries)
+    /// The lookup key for a query string. MD5 is used only as a compact
+    /// index key; a collision is resolved by comparing the full string.
+    fn query_hash(query_string: &str) -> Vec<u8> {
+        query_hash_bytes(query_string.as_bytes())
     }
 
     #[instrument(skip_all, ret)]
     pub async fn get_or_create_psid_for_query(&self, query_string: &str) -> Result<u64> {
+        let query_hash = Self::query_hash(query_string);
         let mut conn = self.get_tool_db_connection().await?;
 
-        // Check for existing entry.
-        let sql1 = (
-            "SELECT id FROM query WHERE querystring=? LIMIT 1",
-            vec![MyValue::Bytes(query_string.to_owned().into())],
-        );
-
-        let rows = conn
-            .exec_iter(sql1.0, mysql_async::Params::Positional(sql1.1))
-            .await
-            .map_err(|e| anyhow!(e))?
-            .map_and_drop(from_row::<u64>)
+        // Find the oldest PSID for this exact query. The hash index narrows
+        // the candidates; the full-string check rules out hash collisions.
+        let mut result = conn
+            .exec_iter(
+                "SELECT id,COALESCE(UNCOMPRESS(query_data),query_data) FROM `query` \
+                 WHERE query_hash=? ORDER BY id ASC",
+                mysql_async::Params::Positional(vec![MyValue::Bytes(query_hash.clone())]),
+            )
             .await
             .map_err(|e| anyhow!(e))?;
-
-        if let Some(id) = rows.first() {
-            return Ok(*id);
+        while let Some(row) = result.next().await.map_err(|e| anyhow!(e))? {
+            let (id, data): (u64, Option<Vec<u8>>) = from_row(row);
+            if data.as_deref() == Some(query_string.as_bytes()) {
+                return Ok(id);
+            }
         }
+        drop(result);
 
-        // Create new entry.
-        let utc: DateTime<Utc> = Utc::now();
-        let now = utc.format("%Y-%m-%d %H:%M:%S").to_string();
-        let sql2 = (
-            "INSERT IGNORE INTO `query` (querystring,created) VALUES (?,?)",
-            vec![
-                MyValue::Bytes(query_string.to_owned().into()),
+        // Create a new entry. Two concurrent identical queries can both get
+        // here; the resulting duplicate PSIDs are harmless and both resolve.
+        let now = query_timestamp();
+        conn.exec_drop(
+            "INSERT INTO `query` (query_hash,query_data,created) VALUES (?,COMPRESS(?),?)",
+            mysql_async::Params::Positional(vec![
+                MyValue::Bytes(query_hash),
+                MyValue::Bytes(query_string.as_bytes().to_vec()),
                 MyValue::Bytes(now.into()),
-            ],
-        );
-
-        conn.exec_drop(sql2.0, mysql_async::Params::Positional(sql2.1))
-            .await
-            .map_err(|e| anyhow!(e))?;
-        match conn.last_insert_id() {
-            Some(id) => Ok(id),
-            None => Err(anyhow!(
-                "get_or_create_psid_for_query: Could not insert new PSID"
-            )),
-        }
+            ]),
+        )
+        .await
+        .map_err(|e| anyhow!(e))?;
+        conn.last_insert_id()
+            .ok_or_else(|| anyhow!("get_or_create_psid_for_query: Could not insert new PSID"))
     }
 }
 
-/// The current UTC time as stored in `started_queries.created`; the format
-/// sorts as text, so such values compare correctly in SQL.
-pub fn query_log_timestamp() -> String {
+/// The lookup key stored in `query.query_hash`, for the migration tool and
+/// for callers that have the query as bytes. MD5 is not a security choice; a
+/// collision is resolved by comparing the full string.
+pub fn query_hash_bytes(query: &[u8]) -> Vec<u8> {
+    md5::compute(query).0.to_vec()
+}
+
+/// The current UTC time as stored in `query.created`; the format sorts as
+/// text, so such values compare correctly in SQL.
+pub fn query_timestamp() -> String {
     Utc::now().format("%Y-%m-%d %H:%M:%S").to_string()
 }
 
@@ -623,6 +574,17 @@ mod tests {
         assert!(!dbm.wiki_has_cluster("enwiki", DbCluster::Links));
         assert!(dbm.wiki_has_cluster("wikidatawiki", DbCluster::TermStore));
         assert!(!dbm.wiki_has_cluster("commonswiki", DbCluster::TermStore));
+    }
+
+    #[test]
+    fn query_hash_is_md5_of_the_query_string() {
+        assert_eq!(
+            DatabaseManager::query_hash("foo"),
+            vec![
+                0xac, 0xbd, 0x18, 0xdb, 0x4c, 0xc2, 0xf8, 0x5c, 0xed, 0xef, 0x65, 0x4f, 0xcc, 0xc4,
+                0xa4, 0xd8,
+            ]
+        );
     }
 
     #[tokio::test]

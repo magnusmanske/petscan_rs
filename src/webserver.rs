@@ -31,8 +31,7 @@ static NOTFOUND: &[u8] = b"Not Found";
 /// legitimately heavy PetScan queries (category traversals across the
 /// English Wikipedia replica routinely take several minutes); short enough
 /// that nothing pins a worker indefinitely if the replica or an upstream
-/// API stalls. A cancelled request's `started_queries` row is removed by its
-/// [`crate::app_state::QueryLogEntry`] guard.
+/// API stalls.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 
 /// A rendered response plus the size of the result list that produced it.
@@ -310,18 +309,9 @@ impl WebServer {
         // The guard increments the in-flight counter now and decrements on
         // drop — including unwind and cancellation — so neither a panic nor
         // a dropped request can leave the counter permanently inflated.
-        // Taken before the query log entry, so it is dropped after it and a
-        // graceful shutdown cannot exit while the entry is still open.
         let _thread_guard = self.app_state.track_thread();
-        // Logged only once the query actually starts, so queued requests
-        // neither touch the tools DB nor show up as running.
-        let query_log = self
-            .app_state
-            .log_query_start(&form_parameters.to_string())
-            .await;
         Platform::profile("platform initialized", None);
         let platform_result = platform.run().await;
-        query_log.finish().await;
         Platform::profile("platform run complete", None);
 
         // Successful run?

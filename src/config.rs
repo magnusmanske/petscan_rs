@@ -17,7 +17,7 @@ pub const DEFAULT_MAX_RESULT_ENTRIES: usize = 1_000_000;
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 pub struct Config {
-    /// Tool DB schema name (e.g. `s51156__petscan`). The database servers
+    /// Tool DB schema name (e.g. `s12345__petscan`). The database servers
     /// and credentials come from `replica.my.cnf`, see
     /// [`crate::database_manager::DatabaseManager::new_from_config`].
     pub schema: String,
