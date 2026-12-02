@@ -31,8 +31,10 @@ while the migration runs.
 
 ## 1. Build the copy tool
 
-The tool lives in `src/bin/migrate_query_db.rs`. Build it on a host with Rust
-and network access to ToolsDB (the VPS is fine):
+The tool lives in `src/bin/migrate_query_db.rs`. If you will run it as a
+Toolforge job, skip to [Running the copy on Toolforge](#running-the-copy-on-toolforge).
+Otherwise build it on a host with Rust and network access to ToolsDB (the VPS
+is fine):
 
 ```bash
 cargo build --release --bin migrate_query_db
@@ -98,6 +100,64 @@ GROUP BY query_hash HAVING n > 1 ORDER BY n DESC LIMIT 20;
 Duplicates are expected and kept: each has a PSID that must keep resolving.
 The application returns the oldest matching id for new identical queries.
 
+## Running the copy on Toolforge
+
+The build-service image can run the same copy as a one-off job, which avoids
+the slow consumer uplink. The web service keeps running; this only reads the
+old database and writes the new one.
+
+1. Put both credential files in the tool home:
+   - `$TOOL_DATA_DIR/replica.my.cnf` is the tool's own (`s58303`) file.
+   - Copy the old account's credentials to `$TOOL_DATA_DIR/s51156.my.cnf`,
+     **without** `local` or `[tunnels]` (on Toolforge the real hostname
+     resolves). `chmod 600` both.
+2. The `migrate-psid` process type in `Procfile` runs `migrate_query_db.sh`.
+   Push the code, then build the image:
+
+   ```bash
+   toolforge build start https://github.com/magnusmanske/petscan_rs/
+   ```
+
+   Building does not restart the web service. `toolforge jobs images` shows
+   the image name; the examples below use `tool-petscan/tool-petscan:latest`.
+3. Check the quota, then start the job:
+
+   ```bash
+   toolforge jobs quota
+   toolforge jobs run migrate-psid \
+     --image tool-petscan/tool-petscan:latest \
+     --command "migrate-psid --create" \
+     --mount=all --filelog
+   ```
+
+   `--mount=all` is required for the cnfs and log files. The default 512Mi /
+   0.1 CPU is enough for this I/O-bound copy; add `--mem 1Gi --cpu 1` if the
+   quota allows. Do not use `--wait`: its default timeout is 10 minutes and
+   only controls the CLI, not the job.
+4. Follow the logs:
+
+   ```bash
+   toolforge jobs logs migrate-psid -f
+   # or, because --filelog is set (progress goes to stderr):
+   tail -f /data/project/petscan/migrate-psid.err
+   ```
+
+5. For the tail, delete the finished job if it still exists and run it again
+   without `--create` (a new job name works too):
+
+   ```bash
+   toolforge jobs run migrate-psid-2 \
+     --image tool-petscan/tool-petscan:latest \
+     --command "migrate-psid" --mount=all --filelog
+   ```
+
+   It resumes at the new table's `MAX(id)`.
+
+The wrapper uses `OLD_CNF`/`NEW_CNF`/`OLD_SCHEMA`/`NEW_SCHEMA` if set; the
+defaults are the paths and schema names above. If the web service has already
+used the tool's CPU quota, lower it temporarily or request a quota increase
+(`toolforge jobs quota` shows the current usage).
+
 ## 4. Cut over (short freeze)
 
 1. Pre-stage the new binary/image:
@@ -108,15 +168,9 @@ The application returns the oldest matching id for new identical queries.
    - VPS: `sudo systemctl stop petscan`
    - Toolforge: stop the web service (`toolforge webservice stop`, or the
      equivalent for the current CLI).
-3. Copy the final delta:
-
-   ```bash
-   ./target/release/migrate_query_db \
-     --old-cnf ~/replica.my.cnf --old-schema s51156__petscan \
-     --new-cnf ~/petscan.my.cnf --new-schema s58303__petscan
-   ```
-
-   This should be quick and may print `up to date at id …`.
+3. Copy the final delta with the same method as the bulk copy: locally, or
+   as a Toolforge job without `--create`. This should be quick and may print
+   `up to date at id …`.
 4. In both deployments' `config.json`, set
    `"schema": "s58303__petscan"` and remove any `db_credentials_file` entry.
 5. Start both deployments with the new binary/image:
