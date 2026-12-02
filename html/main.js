@@ -290,17 +290,30 @@ function loadInterface(init_lang, callback) {
 	});
 }
 
+function getWikiLanguageProject() {
+	var language = $('input[name="language"]').val() || "";
+	var project = $('input[name="project"]').val() || "";
+	if (language == "wikidata") {
+		language = "www";
+		project = "wikidata";
+	}
+	var label = language + "." + project;
+	return {
+		language: language,
+		project: project,
+		label: label,
+		server: label + ".org",
+	};
+}
+
 function loadNamespaces(callback) {
 	if (namespaces_loading) return false;
 
-	var l = $('input[name="language"]').val();
-	if (l.length < 2) return false;
-	var p = $('input[name="project"]').val();
-	if (l == "wikidata") {
-		l = "www";
-		p = "wikidata";
-	}
-	var lp = l + "." + p;
+	var fields = getWikiLanguageProject();
+	if (fields.language.length < 2) return false;
+	var l = fields.language;
+	var p = fields.project;
+	var lp = fields.label;
 	if (lp == last_namespace_project) return false;
 
 	// ORES
@@ -397,7 +410,7 @@ function loadNamespaces(callback) {
 		});
 	}
 
-	var server = lp + ".org";
+	var server = fields.server;
 	if (!Object.hasOwn(global_namespace_cache, server)) {
 		namespaces_loading = true;
 		$.getJSON(
@@ -418,6 +431,394 @@ function loadNamespaces(callback) {
 		if (typeof callback != "undefined") callback();
 	}
 	return false;
+}
+
+// --- Category autocomplete -------------------------------------------------
+
+// `language`/`project` are user input. Only send the typed prefix to known
+// Wikimedia project hosts, not to an arbitrary `*.org` domain.
+var CATEGORY_AUTOCOMPLETE_PROJECTS = {
+	wikipedia: true,
+	wiktionary: true,
+	wikibooks: true,
+	wikinews: true,
+	wikiquote: true,
+	wikisource: true,
+	wikiversity: true,
+	wikivoyage: true,
+	wikimedia: true,
+	mediawiki: true,
+};
+
+var CATEGORY_AUTOCOMPLETE_MIN_PREFIX = 3;
+var CATEGORY_AUTOCOMPLETE_DELAY_MS = 250;
+var CATEGORY_AUTOCOMPLETE_LIMIT = 10;
+var CATEGORY_AUTOCOMPLETE_CACHE_LIMIT = 200;
+
+function getCategoryApiHost() {
+	var fields = getWikiLanguageProject();
+	var language = $.trim(fields.language).toLowerCase();
+	var project = $.trim(fields.project).toLowerCase();
+
+	// Mirror the special cases in Platform::get_wiki_for_language_project.
+	// Wikidata has no category namespace, so there is nothing to suggest.
+	if (language == "wikidata") return null;
+	if (language == "commons") return "commons.wikimedia.org";
+	if (language == "species") return "species.wikimedia.org";
+	if (project == "wikidata") return null;
+
+	if (!/^[a-z0-9-]+$/i.test(language) || !/^[a-z0-9-]+$/i.test(project))
+		return null;
+	if (!Object.hasOwn(CATEGORY_AUTOCOMPLETE_PROJECTS, project)) return null;
+	return language + "." + project + ".org";
+}
+
+/// Returns the category being edited: the text on the caret's line before the
+/// optional `|depth` suffix. Returns null if the caret is in the depth part or
+/// a selection is active.
+function getCategoryContext($textarea) {
+	var el = $textarea[0];
+	if (!el || el.selectionStart !== el.selectionEnd) return null;
+
+	var value = el.value;
+	var caret = el.selectionStart;
+	var lineStart = value.lastIndexOf("\n", caret - 1) + 1;
+	var lineEnd = value.indexOf("\n", caret);
+	if (lineEnd == -1) lineEnd = value.length;
+
+	var line = value.slice(lineStart, lineEnd);
+	var caretInLine = caret - lineStart;
+	var pipe = line.indexOf("|");
+	if (pipe != -1 && caretInLine > pipe) return null;
+
+	var prefixEnd = pipe == -1 ? caretInLine : Math.min(caretInLine, pipe);
+	return {
+		el: el,
+		value: value,
+		lineStart: lineStart,
+		lineEnd: lineEnd,
+		line: line,
+		pipe: pipe,
+		prefix: $.trim(line.slice(0, prefixEnd)),
+	};
+}
+
+function replaceCategory(context, title) {
+	var suffix = context.pipe == -1 ? "" : context.line.slice(context.pipe);
+	var replacement = title + suffix;
+	context.el.value =
+		context.value.slice(0, context.lineStart) +
+		replacement +
+		context.value.slice(context.lineEnd);
+	context.el.selectionStart = context.el.selectionEnd =
+		context.lineStart + title.length;
+}
+
+function setupCategoryAutocomplete(textarea) {
+	var $textarea = $(textarea);
+	if ($textarea.length == 0 || $textarea.data("category-autocomplete")) return;
+	$textarea.data("category-autocomplete", true);
+	$textarea.attr("autocomplete", "off").attr("aria-autocomplete", "list");
+
+	var $menu = $("<div class='petscan-category-suggestions' role='listbox'></div>")
+		.attr("aria-hidden", "true")
+		.appendTo(document.body);
+	var menuId =
+		"petscan-category-suggestions-" + Math.random().toString(36).slice(2);
+	$menu.attr("id", menuId);
+	$textarea.attr("aria-controls", menuId).attr("aria-expanded", "false");
+
+	var items = [];
+	var active = -1;
+	var visible = false;
+	var timer = null;
+	var request = null;
+	var requestSeq = 0;
+	var composing = false;
+	var ignoreNextInput = false;
+	var cache = new Map();
+
+	function closeMenu() {
+		if (timer !== null) {
+			clearTimeout(timer);
+			timer = null;
+		}
+		requestSeq++;
+		if (request !== null) {
+			request.abort();
+			request = null;
+		}
+		items = [];
+		active = -1;
+		visible = false;
+		$menu.hide().empty().attr("aria-hidden", "true");
+		$textarea
+			.attr("aria-expanded", "false")
+			.removeAttr("aria-activedescendant");
+	}
+
+	function setActive(index) {
+		active = index;
+		$menu.children().removeClass("is-active").attr("aria-selected", "false");
+		if (index < 0 || index >= items.length) {
+			$textarea.removeAttr("aria-activedescendant");
+			return;
+		}
+		var $item = $menu.children().eq(index);
+		$item.addClass("is-active").attr("aria-selected", "true");
+		$textarea.attr("aria-activedescendant", $item.attr("id"));
+		if ($item[0].scrollIntoView) {
+			$item[0].scrollIntoView({ block: "nearest" });
+		}
+	}
+
+	function positionMenu() {
+		if (!visible) return;
+		var rect = $textarea[0].getBoundingClientRect();
+		if (rect.width == 0 && rect.height == 0) {
+			closeMenu();
+			return;
+		}
+
+		var width = Math.min(Math.max(rect.width, 220), window.innerWidth - 16);
+		var left = Math.min(Math.max(rect.left, 8), window.innerWidth - width - 8);
+		var spaceBelow = window.innerHeight - rect.bottom;
+		var maxHeight = Math.min(240, spaceBelow - 8);
+		var top = rect.bottom + 2;
+		if (maxHeight < 80 && rect.top > spaceBelow) {
+			maxHeight = Math.min(240, rect.top - 8);
+			top = rect.top - maxHeight - 2;
+		}
+
+		$menu.css({
+			top: top + "px",
+			left: left + "px",
+			width: width + "px",
+			maxHeight: Math.max(40, maxHeight) + "px",
+		});
+	}
+
+	function render(titles) {
+		items = titles;
+		active = -1;
+		$menu.empty();
+		if (titles.length == 0) {
+			closeMenu();
+			return;
+		}
+
+		$.each(titles, function (index, title) {
+			$("<div class='petscan-category-suggestion' role='option'></div>")
+				.attr("id", menuId + "-" + index)
+				.attr("aria-selected", "false")
+				.text(title)
+				.appendTo($menu);
+		});
+
+		visible = true;
+		$menu.attr("aria-hidden", "false").show();
+		$textarea.attr("aria-expanded", "true");
+		positionMenu();
+	}
+
+	function accept() {
+		if (!visible || active < 0 || active >= items.length) return false;
+		var context = getCategoryContext($textarea);
+		if (!context) {
+			closeMenu();
+			return false;
+		}
+		replaceCategory(context, items[active]);
+		closeMenu();
+		return true;
+	}
+
+	function requestSuggestions(host, prefix) {
+		var key = host + "\n" + prefix;
+		if (cache.has(key)) {
+			render(cache.get(key));
+			return;
+		}
+
+		var seq = ++requestSeq;
+		request = $.ajax({
+			url: "https://" + host + "/w/api.php",
+			dataType: "json",
+			timeout: 5000,
+			data: {
+				action: "query",
+				list: "allcategories",
+				acprefix: prefix,
+				aclimit: CATEGORY_AUTOCOMPLETE_LIMIT,
+				format: "json",
+				origin: "*",
+			},
+		})
+			.done(function (data) {
+				if (seq !== requestSeq) return;
+
+				var list = (data.query && data.query.allcategories) || [];
+				var titles = [];
+				$.each(list, function (index, item) {
+					var title = item && (item["*"] || item.category);
+					if (typeof title == "string" && title != "") titles.push(title);
+				});
+
+				if (cache.size >= CATEGORY_AUTOCOMPLETE_CACHE_LIMIT) cache.clear();
+				cache.set(key, titles);
+
+				var context = getCategoryContext($textarea);
+				if (
+					context &&
+					context.prefix == prefix &&
+					getCategoryApiHost() == host
+				) {
+					render(titles);
+				}
+			})
+			.fail(function () {
+				if (seq === requestSeq) closeMenu();
+			})
+			.always(function () {
+				if (seq === requestSeq) request = null;
+			});
+	}
+
+	function schedule() {
+		if (composing) return;
+		var context = getCategoryContext($textarea);
+		if (
+			!context ||
+			context.prefix.length < CATEGORY_AUTOCOMPLETE_MIN_PREFIX
+		) {
+			closeMenu();
+			return;
+		}
+
+		var host = getCategoryApiHost();
+		if (!host) {
+			closeMenu();
+			return;
+		}
+
+		var prefix = context.prefix;
+		closeMenu();
+		var cached = cache.get(host + "\n" + prefix);
+		if (cached) {
+			render(cached);
+			return;
+		}
+		timer = setTimeout(function () {
+			timer = null;
+			var current = getCategoryContext($textarea);
+			if (!current || current.prefix != prefix || getCategoryApiHost() != host)
+				return;
+			requestSuggestions(host, prefix);
+		}, CATEGORY_AUTOCOMPLETE_DELAY_MS);
+	}
+
+	$textarea.on("input", function (e) {
+		var original = e.originalEvent || e;
+		if (
+			composing ||
+			original.isComposing ||
+			original.inputType == "insertCompositionText"
+		)
+			return;
+		if (ignoreNextInput) {
+			ignoreNextInput = false;
+			closeMenu();
+			return;
+		}
+		if (
+			original.inputType &&
+			/^insertFrom(Paste|Drop)$/.test(original.inputType)
+		) {
+			closeMenu();
+			return;
+		}
+		schedule();
+	});
+
+	$textarea.on("paste drop", function () {
+		ignoreNextInput = true;
+		closeMenu();
+	});
+
+	$textarea.on("compositionstart", function () {
+		composing = true;
+		closeMenu();
+	});
+
+	$textarea.on("compositionend", function () {
+		composing = false;
+		schedule();
+	});
+
+	$textarea.on("keydown", function (e) {
+		// A paste/drop without a following `input` event must not suppress the
+		// next real keystroke.
+		ignoreNextInput = false;
+		if (e.isComposing || e.keyCode == 229) return;
+		if (!visible) return;
+		if (e.ctrlKey || e.metaKey || e.altKey) return;
+		if (e.shiftKey) {
+			closeMenu();
+			return;
+		}
+
+		if (e.key == "ArrowDown") {
+			e.preventDefault();
+			if (items.length > 0) setActive((active + 1) % items.length);
+		} else if (e.key == "ArrowUp") {
+			e.preventDefault();
+			if (items.length > 0)
+				setActive(active <= 0 ? items.length - 1 : active - 1);
+		} else if (e.key == "Escape") {
+			e.preventDefault();
+			closeMenu();
+		} else if (e.key == "Tab") {
+			if (active >= 0) {
+				e.preventDefault();
+				accept();
+			} else {
+				closeMenu();
+			}
+		} else if (e.key == "Enter") {
+			if (active >= 0) {
+				e.preventDefault();
+				accept();
+			} else {
+				// Enter still means "new category", even while suggestions are shown.
+				closeMenu();
+			}
+		} else if (
+			e.key == "ArrowLeft" ||
+			e.key == "ArrowRight" ||
+			e.key == "Home" ||
+			e.key == "End" ||
+			e.key == "PageUp" ||
+			e.key == "PageDown"
+		) {
+			closeMenu();
+		}
+	});
+
+	$menu.on("mousedown", ".petscan-category-suggestion", function (e) {
+		e.preventDefault();
+		setActive($(this).index());
+		accept();
+	});
+	$menu.on("mouseenter", ".petscan-category-suggestion", function () {
+		setActive($(this).index());
+	});
+
+	$textarea.on("blur", function () {
+		setTimeout(closeMenu, 100);
+	});
+	$textarea.on("click", closeMenu);
+
+	$(window).on("scroll resize", positionMenu);
 }
 
 var autolist;
@@ -871,6 +1272,8 @@ function initializeInterface() {
 		return false;
 	});
 
+	setupCategoryAutocomplete($('textarea[name="categories"]'));
+	setupCategoryAutocomplete($('textarea[name="negcats"]'));
 	setupResultMultiSelect();
 	setupSortableResults();
 
