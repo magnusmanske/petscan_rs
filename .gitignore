@@ -6,7 +6,6 @@ audits/
 CLAUDE.md
 oauth.ini
 flickr.key
-petscan.pid
 
 # Database credentials, never commit
 *.my.cnf

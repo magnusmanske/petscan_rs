@@ -491,16 +491,15 @@ impl DatabaseManager {
     }
 }
 
-/// The lookup key stored in `query.query_hash`, for the migration tool and
-/// for callers that have the query as bytes. MD5 is not a security choice; a
-/// collision is resolved by comparing the full string.
-pub fn query_hash_bytes(query: &[u8]) -> Vec<u8> {
+/// The lookup key stored in `query.query_hash`. MD5 is not a security choice;
+/// a collision is resolved by comparing the full string.
+fn query_hash_bytes(query: &[u8]) -> Vec<u8> {
     md5::compute(query).0.to_vec()
 }
 
 /// The current UTC time as stored in `query.created`; the format sorts as
 /// text, so such values compare correctly in SQL.
-pub fn query_timestamp() -> String {
+fn query_timestamp() -> String {
     Utc::now().format("%Y-%m-%d %H:%M:%S").to_string()
 }
 

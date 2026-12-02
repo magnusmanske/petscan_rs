@@ -133,16 +133,11 @@ from the `Procfile`. As the tool (`become petscan`):
    consider a lower `max_result_entries` (about 2 GB per million).
 2. The tool database is `s58303__petscan`, owned by the `petscan` tool's own
    database account. Do not set `db_credentials_file`: the service uses the
-   credentials Toolforge provides. If the database is still
-   `s51156__petscan`, follow
-   [the migration guide](docs/query-db-migration.md) first.
+   credentials Toolforge provides.
 3. Push the code to GitHub, then run `./build.sh` to build the image and
    `./restart.sh` to (re)start the web service. Logs:
    `toolforge webservice buildservice logs -f`. The `Procfile` sets
-   `RUST_BACKTRACE=1`, so a panic arrives there with a backtrace. After an
-   abrupt exit, the next start can report how the previous process ended when
-   `PETSCAN_PREVIOUS_EXIT` is set; the Toolforge build service does not set
-   it (see `src/previous_run.rs`).
+   `RUST_BACKTRACE=1`, so a panic arrives there with a backtrace.
 
-The web service and jobs use the same database account and share its limit of
-concurrent connections.
+The web service uses the `petscan` account's limit of concurrent database
+connections.

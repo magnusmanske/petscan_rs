@@ -5,8 +5,7 @@
 -- different query.
 --
 -- `query_data` is COMPRESS(querystring). `COALESCE(UNCOMPRESS(query_data),
--- query_data)` also reads uncompressed rows, which makes a partially migrated
--- table safe to serve.
+-- query_data)` also reads uncompressed rows.
 --
 -- The `query_hash` index is deliberately non-unique: historical duplicate
 -- query strings have distinct PSIDs, and all of them must keep resolving. The
