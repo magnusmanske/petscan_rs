@@ -127,36 +127,5 @@ async fn sample_rss(peak: Arc<AtomicU64>) {
 
 /// Current resident set size of this process, if the OS exposes it.
 fn current_rss_bytes() -> Option<u64> {
-    parse_vm_rss_bytes(&std::fs::read_to_string("/proc/self/status").ok()?)
-}
-
-/// Extracts `VmRSS` (in kB) from the contents of `/proc/self/status`.
-/// Split out so the non-Linux test host can exercise the parsing.
-fn parse_vm_rss_bytes(proc_status: &str) -> Option<u64> {
-    let line = proc_status
-        .lines()
-        .find(|line| line.starts_with("VmRSS:"))?;
-    let kb = line.split_whitespace().nth(1)?.parse::<u64>().ok()?;
-    Some(kb * 1024)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::parse_vm_rss_bytes;
-
-    #[test]
-    fn parses_vm_rss_in_kilobytes() {
-        let status = "Name:\tpetscan\nVmPeak:\t  900000 kB\nVmRSS:\t  123456 kB\n";
-        assert_eq!(parse_vm_rss_bytes(status), Some(123456 * 1024));
-    }
-
-    #[test]
-    fn missing_vm_rss_yields_none() {
-        assert_eq!(parse_vm_rss_bytes("Name:\tpetscan\n"), None);
-    }
-
-    #[test]
-    fn malformed_vm_rss_yields_none() {
-        assert_eq!(parse_vm_rss_bytes("VmRSS:\t   not-a-number kB\n"), None);
-    }
+    wikimisc::process_stats::MemoryStats::read().rss_bytes
 }

@@ -9,6 +9,7 @@ use wikimisc::mysql_async as my;
 use wikimisc::mysql_async::Value as MyValue;
 use wikimisc::mysql_async::from_row;
 use wikimisc::mysql_async::prelude::Queryable;
+use wikimisc::retry::{Retry, RetryPolicy};
 use wikimisc::toolforge::db::{Cluster, ExtensionDb, normalize_dbname};
 use wikimisc::toolforge::pool::{CustomPool, ToolsDbPool, WikiPool};
 
@@ -101,17 +102,6 @@ impl DbCluster {
             Self::TermStore => &["wbt_text"],
         }
     }
-}
-
-/// Deterministic exponential backoff (no jitter) capped at `MAX_DELAY_MS`.
-/// Pulled out as a free function so it is unit-testable; jitter is applied
-/// at the callsite.
-fn exponential_backoff_ms(attempt: u32) -> u64 {
-    // Saturating shift so attempt values up to u32::MAX cannot overflow.
-    let shift = attempt.min(20);
-    BASE_DELAY_MS
-        .saturating_mul(1_u64 << shift)
-        .min(MAX_DELAY_MS)
 }
 
 // ---------------------------------------------------------------------------
@@ -354,36 +344,32 @@ impl DatabaseManager {
         let cluster = self.effective_cluster(wiki, cluster);
         let pool = self.replica_pool(cluster.server_group()).await?;
         trace!(wiki, ?cluster, "leasing connection from pool");
-        let mut attempt: u32 = 0;
-        let mut conn = loop {
-            // `toolforge` validates `wiki` against `meta_p` before using it.
-            let error = match pool
-                .connect_for_tables(wiki, cluster.routing_tables())
-                .await
-            {
-                Ok(conn) => break conn,
-                Err(e) => e.to_string(),
-            };
-            // Retry when the per-user connection limit is momentarily
-            // exceeded, but bound the retries so a chronically-full pool
-            // can't pin a worker forever.
-            if !error.contains("max_user_connections") || attempt >= MAX_RETRY_ATTEMPTS {
-                return Err(anyhow!("Cannot connect to {wiki} ({cluster:?}): {error}"));
-            }
-            let base = exponential_backoff_ms(attempt);
-            // ±25% jitter to avoid lockstep retries across workers.
-            let jitter: f64 = rand::random_range(0.75..1.25);
-            let delay_ms = ((base as f64) * jitter) as u64;
-            tracing::warn!(
+        // `toolforge` validates `wiki` against `meta_p` before using it.
+        let wiki_name = wiki.to_string();
+        let policy = RetryPolicy::<anyhow::Error>::new(MAX_RETRY_ATTEMPTS)
+            .with_initial_backoff(std::time::Duration::from_millis(BASE_DELAY_MS))
+            .with_max_wait(std::time::Duration::from_millis(MAX_DELAY_MS))
+            .with_jitter()
+            .on_retry(move |retry: &Retry<'_, anyhow::Error>| {
+                tracing::warn!(
+                    wiki = %wiki_name,
+                    attempt = retry.retry,
+                    max_attempts = MAX_RETRY_ATTEMPTS,
+                    delay_ms = retry.wait.as_millis(),
+                    "max_user_connections hit; backing off"
+                );
+            });
+        let mut conn = policy
+            .run_if(
                 wiki,
-                attempt = attempt + 1,
-                max_attempts = MAX_RETRY_ATTEMPTS,
-                delay_ms,
-                "max_user_connections hit; backing off"
-            );
-            tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
-            attempt += 1;
-        };
+                |error| error.to_string().contains("max_user_connections"),
+                || async {
+                    pool.connect_for_tables(wiki, cluster.routing_tables())
+                        .await
+                        .map_err(|e| anyhow!("Cannot connect to {wiki} ({cluster:?}): {e}"))
+                },
+            )
+            .await?;
         self.set_group_concat_max_len(wiki, &mut conn).await?;
         Ok(conn)
     }
@@ -637,33 +623,6 @@ mod tests {
         assert!(!dbm.wiki_has_cluster("enwiki", DbCluster::Links));
         assert!(dbm.wiki_has_cluster("wikidatawiki", DbCluster::TermStore));
         assert!(!dbm.wiki_has_cluster("commonswiki", DbCluster::TermStore));
-    }
-
-    #[test]
-    fn exponential_backoff_starts_at_base() {
-        assert_eq!(exponential_backoff_ms(0), BASE_DELAY_MS);
-    }
-
-    #[test]
-    fn exponential_backoff_doubles_each_step() {
-        assert_eq!(exponential_backoff_ms(1), 200);
-        assert_eq!(exponential_backoff_ms(2), 400);
-        assert_eq!(exponential_backoff_ms(3), 800);
-        assert_eq!(exponential_backoff_ms(4), 1600);
-        assert_eq!(exponential_backoff_ms(5), 3200);
-    }
-
-    #[test]
-    fn exponential_backoff_caps_at_max() {
-        // 100 * 2^6 = 6400 > 5000 cap.
-        assert_eq!(exponential_backoff_ms(6), MAX_DELAY_MS);
-        assert_eq!(exponential_backoff_ms(10), MAX_DELAY_MS);
-    }
-
-    #[test]
-    fn exponential_backoff_saturates_on_huge_attempt() {
-        // Must not overflow or panic for any u32 input.
-        assert_eq!(exponential_backoff_ms(u32::MAX), MAX_DELAY_MS);
     }
 
     #[tokio::test]
