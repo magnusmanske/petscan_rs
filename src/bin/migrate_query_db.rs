@@ -60,7 +60,14 @@ async fn main() -> Result<()> {
         new_pool
             .create_database(&args.new_schema)
             .await
-            .with_context(|| format!("cannot create database {}", args.new_schema))?;
+            .with_context(|| {
+                format!(
+                    "cannot create database {} (can this host reach ToolsDB? locally, {} \
+                     needs local=true and a [tunnels] toolsdb entry)",
+                    args.new_schema,
+                    args.new_cnf.display()
+                )
+            })?;
         let mut conn = new_pool.connect(&args.new_schema).await?;
         conn.query_drop(include_str!("../../docs/query-schema.sql"))
             .await
@@ -242,5 +249,9 @@ fn usage() -> &'static str {
      starts after the largest id already in the new table. Run it again after \
      stopping the writers to copy the final delta.\n\
      \n\
-     --create  create the new database and its `query` table if missing"
+     --create  create the new database and its `query` table if missing\n\
+     \n\
+     Both cnf files are read by the `toolforge` crate. Outside Wikimedia's \
+     network, add `local=true` under [client] and `toolsdb = 3308` under \
+     [tunnels] to each, and keep that SSH tunnel open."
 }

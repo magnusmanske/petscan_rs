@@ -41,6 +41,25 @@ cargo build --release --bin migrate_query_db
 It takes one `replica.my.cnf`-style file per account, because ToolsDB grants
 do not let one connection read the old database and write the new one.
 
+The files are used as-is by the `toolforge` crate. When running on a machine
+outside Wikimedia's network, each file needs the local-tunnel settings, the
+same as the old `replica.my.cnf`:
+
+```ini
+[client]
+user = …
+password = …
+local = true
+
+[tunnels]
+toolsdb = 3308
+```
+
+and the SSH tunnel must be open (`./connect_test_sql.sh` opens it). Otherwise
+run the tool on the VPS or Toolforge bastion, where
+`tools.db.svc.wikimedia.cloud` resolves. Both pools can use the same tunnel;
+the tunnel is a plain TCP forward and the credentials select the account.
+
 ## 2. Create the new database and table
 
 Put the `petscan` tool's credentials (its `replica.my.cnf`) on the VPS as a
