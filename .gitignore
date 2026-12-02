@@ -9,4 +9,4 @@ flickr.key
 petscan.pid
 
 # Database credentials, never commit
-replica.my.cnf
+*.my.cnf
