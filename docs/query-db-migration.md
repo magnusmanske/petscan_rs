@@ -106,7 +106,10 @@ The build-service image can run the same copy as a one-off job, which avoids
 the slow consumer uplink. The web service keeps running; this only reads the
 old database and writes the new one.
 
-1. Put both credential files in the tool home:
+1. Put both credential files in the tool home. With `--mount=all`,
+   `$TOOL_DATA_DIR` is the tool account's home (`/data/project/petscan`), i.e.
+   the `~` you see on the bastion; in a build-service job `$HOME` is *not*
+   that directory, so use `$TOOL_DATA_DIR`, not `~/…`.
    - `$TOOL_DATA_DIR/replica.my.cnf` is the tool's own (`s58303`) file.
    - Copy the old account's credentials to `$TOOL_DATA_DIR/s51156.my.cnf`,
      **without** `local` or `[tunnels]` (on Toolforge the real hostname
