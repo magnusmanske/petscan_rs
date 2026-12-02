@@ -2,12 +2,12 @@
 //! practice the kernel or container runtime enforcing the deployment's memory
 //! limit) cannot report that itself, so its successor does.
 //!
-//! `run.sh` passes the previous run's exit status in [`EXIT_STATUS_VAR`].
-//! On Toolforge there is no such wrapper, so the exit status is unknown, but
-//! the previous process's PID comes from [`PID_FILE`], which every server
-//! process overwrites at startup. The file lives in `$TOOL_DATA_DIR` when
-//! that is set (the VPS's `run.sh`), so it survives a restart; on Toolforge
-//! it is normally in the ephemeral working directory.
+//! A wrapper can pass the previous run's exit status in [`EXIT_STATUS_VAR`].
+//! The Toolforge build service does not, so there the exit status is unknown,
+//! but the previous process's PID comes from [`PID_FILE`], which every server
+//! process overwrites at startup. The file lives in `$TOOL_DATA_DIR` when that
+//! is set, so it can survive a restart; otherwise it is in the working
+//! directory.
 
 use crate::database_manager::query_timestamp;
 use std::path::PathBuf;
@@ -51,7 +51,7 @@ pub fn report() {
 }
 
 /// Where [`report`] keeps the previous process's PID. In `$TOOL_DATA_DIR`
-/// when set (the VPS's `run.sh`), otherwise in the working directory.
+/// when set, otherwise in the working directory.
 fn pid_file_path() -> PathBuf {
     let data_dir = std::env::var("TOOL_DATA_DIR").ok();
     pid_file_path_in(data_dir.as_deref())

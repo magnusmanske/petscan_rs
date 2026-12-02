@@ -4,7 +4,7 @@ Project notes for working on PetScan (Rust port).
 
 ## Project overview
 
-PetScan is a querying tool for Wikimedia projects. This repo is the Rust implementation of the backend; HTML/JS frontend lives under `html/`. Live site: https://petscan.wmflabs.org/. Built with axum (HTTP server in `src/webserver.rs`) and talks to MySQL (Wikimedia replica DBs + a local `query` table for PSIDs).
+PetScan is a querying tool for Wikimedia projects. This repo is the Rust implementation of the backend; HTML/JS frontend lives under `html/`. Live site: https://petscan.toolforge.org/. Built with axum (HTTP server in `src/webserver.rs`) and talks to MySQL (Wikimedia replica DBs + a local `query` table for PSIDs).
 
 Key paths:
 - `src/` — Rust source

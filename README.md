@@ -91,7 +91,7 @@ replicas 3306. A local MySQL server standing in
 for the tool database must accept the same user and password.
 
 `replica.my.cnf` is gitignored, so it can live in the repository; then run
-PetScan with `TOOL_DATA_DIR=.` (as `run.sh` does in production).
+PetScan with `TOOL_DATA_DIR=.`.
 
 ### Create config.json
 
@@ -123,26 +123,26 @@ TOOL_DATA_DIR=. cargo run -- 'url_parameters'
 
 ## Deploy on Toolforge
 
-PetScan can also run as the `petscan` tool's web service, built by the
+PetScan runs as the `petscan` tool's web service, built by the
 [Toolforge Build Service](https://wikitech.wikimedia.org/wiki/Help:Toolforge/Building_container_images)
 from the `Procfile`. As the tool (`become petscan`):
 
 1. Put a `config.json` into the tool's home directory, `/data/project/petscan/`
    (the `Procfile` points `PETSCAN_CONFIG` there), with `"http_port": 8000`,
-   the port Toolforge expects a web service on. Memory is tighter than on the
-   VPS, so consider a lower `max_result_entries` (about 2 GB per million).
+   the port Toolforge expects a web service on. The web service has 4 GB, so
+   consider a lower `max_result_entries` (about 2 GB per million).
 2. The tool database is `s58303__petscan`, owned by the `petscan` tool's own
-   database account. Do not set `db_credentials_file`: both deployments use
-   the credentials Toolforge/Wikimedia provide. If the database is still
+   database account. Do not set `db_credentials_file`: the service uses the
+   credentials Toolforge provides. If the database is still
    `s51156__petscan`, follow
    [the migration guide](docs/query-db-migration.md) first.
 3. Push the code to GitHub, then run `./build.sh` to build the image and
    `./restart.sh` to (re)start the web service. Logs:
    `toolforge webservice buildservice logs -f`. The `Procfile` sets
    `RUST_BACKTRACE=1`, so a panic arrives there with a backtrace. After an
-   abrupt exit, the next start reports how the previous process ended when
-   the deployment passes `PETSCAN_PREVIOUS_EXIT` (the VPS's `run.sh` does;
-   see `src/previous_run.rs`).
+   abrupt exit, the next start can report how the previous process ended when
+   `PETSCAN_PREVIOUS_EXIT` is set; the Toolforge build service does not set
+   it (see `src/previous_run.rs`).
 
-Both deployments use the same database account and share its limit of
+The web service and jobs use the same database account and share its limit of
 concurrent connections.

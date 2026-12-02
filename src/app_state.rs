@@ -39,7 +39,7 @@ const DEFAULT_TOOL_URL: &str = "https://petscan.toolforge.org";
 const MAX_QUEUED_REQUESTS: usize = 200;
 
 /// How long a queued request may wait for a permit before being turned
-/// away. Beyond this the client (or the Cloud VPS proxy) has usually given
+/// away. Beyond this the client (or an upstream proxy) has usually given
 /// up, so starting the query would only waste a slot.
 const QUEUE_WAIT_TIMEOUT: Duration = Duration::from_secs(120);
 

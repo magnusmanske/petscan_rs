@@ -8,7 +8,7 @@
 "restart-code":"",
 "//use_file_table":"read file metadata from the file table instead of image_compat",
 "use_file_table": false,
-"//telemetry":"service dashboard: add \"token\" (or set $DASHBOARD_TOKEN; on the VPS run.sh starts PetScan via sudo, which drops the environment); \"url\" defaults to Buggregator",
+"//telemetry":"service dashboard: add \"token\" (or set $DASHBOARD_TOKEN; a wrapper that drops the environment, e.g. sudo, must pass it another way); \"url\" defaults to Buggregator",
 "telemetry":{},
 "//max_result_entries":"most pages one query may load before it is refused with an explanation; default 1000000. Lower it on a memory-limited web service (the Toolforge web service has 4 GB).",
 "max_result_entries":1000000
