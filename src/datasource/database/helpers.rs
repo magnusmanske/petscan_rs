@@ -144,8 +144,13 @@ pub(super) fn links_from_subquery(input: &[String], api: &Api) -> SQLtuple {
 /// subquery of `p.page_id IN (…)`, and `(SELECT …) OR (SELECT …)` would be
 /// parsed as scalar subqueries that each have to return a single row
 /// (issue #216).
+///
+/// The `UNION` itself sits in a derived table so MariaDB treats it as an
+/// independent set. Left as the direct `IN` argument it gets merged into the
+/// outer query, where the optimizer picks a plan that scans all of `page`
+/// (issue #219).
 fn links_from_groups(groups: &HashMap<NamespaceID, Vec<String>>) -> SQLtuple {
-    let mut sql: SQLtuple = SQLtuple("(".to_string(), vec![]);
+    let mut sql: SQLtuple = SQLtuple("(SELECT page_id FROM (".to_string(), vec![]);
     let mut first = true;
     for (namespace_id, titles) in groups {
         if !first {
@@ -164,7 +169,7 @@ fn links_from_groups(groups: &HashMap<NamespaceID, Vec<String>>) -> SQLtuple {
         sql.0 += "  AND p_from.page_id=il_from AND lt_namespace=p_to.page_namespace AND lt_title=p_to.page_title AND p_from.page_title";
         sql_in(titles, &mut sql);
     }
-    sql.0 += ")";
+    sql.0 += ") lf)";
     sql
 }
 
@@ -173,22 +178,22 @@ pub(super) fn links_to_subquery(input: &[String], api: &Api) -> SQLtuple {
 }
 
 /// Build the links-to subquery from titles already grouped by namespace.
-/// See [`links_from_groups`] for why the members are `UNION`ed.
+/// See [`links_from_groups`] for why the members are `UNION`ed and wrapped in
+/// a derived table.
 fn links_to_groups(groups: &HashMap<NamespaceID, Vec<String>>) -> SQLtuple {
-    let mut sql: SQLtuple = SQLtuple("(".to_string(), vec![]);
+    let mut sql: SQLtuple = SQLtuple("(SELECT page_id FROM (".to_string(), vec![]);
     let mut first = true;
     for (namespace_id, titles) in groups {
         if !first {
             sql.0 += " UNION ";
         }
         first = false;
-        sql.0 +=
-            "SELECT pl_from FROM pagelinks,linktarget WHERE pl_target_id=lt_id AND lt_namespace=";
+        sql.0 += "SELECT pl_from AS page_id FROM pagelinks,linktarget WHERE pl_target_id=lt_id AND lt_namespace=";
         sql.0 += &namespace_id.to_string();
         sql.0 += " AND lt_title";
         sql_in(titles, &mut sql);
     }
-    sql.0 += ")";
+    sql.0 += ") lt)";
     sql
 }
 
@@ -484,10 +489,16 @@ mod tests {
     #[test]
     fn links_from_unions_links_and_embeds_instead_of_ors() {
         let SQLtuple(sql, params) = links_from_groups(&ns_groups(&[(0, &["Foo"])]));
-        assert!(sql.starts_with("(SELECT"), "got: {sql}");
-        assert!(sql.ends_with(')'), "got: {sql}");
+        assert!(
+            sql.starts_with("(SELECT page_id FROM (SELECT"),
+            "got: {sql}"
+        );
+        assert!(sql.ends_with(") lf)"), "got: {sql}");
+        // The union sits in a derived table so MariaDB does not merge it into
+        // the outer query and scan `page` (issue #219).
+        assert!(sql.contains(") lf)"), "got: {sql}");
         // `pagelinks` and `imagelinks` form one set-returning subquery.
-        assert_eq!(sql.matches("SELECT").count(), 2, "got: {sql}");
+        assert_eq!(sql.matches("SELECT").count(), 3, "got: {sql}");
         assert_eq!(sql.matches(" UNION ").count(), 1, "got: {sql}");
         // `OR`ing them would make MySQL treat each as a scalar subquery
         // needing a single row, which is the #216 regression.
@@ -499,7 +510,7 @@ mod tests {
     fn links_from_unions_every_namespace_group() {
         let SQLtuple(sql, params) =
             links_from_groups(&ns_groups(&[(0, &["Foo", "Bar"]), (10, &["Baz"])]));
-        assert_eq!(sql.matches("SELECT").count(), 4, "got: {sql}");
+        assert_eq!(sql.matches("SELECT").count(), 5, "got: {sql}");
         assert_eq!(sql.matches(" UNION ").count(), 3, "got: {sql}");
         assert!(!sql.contains(" OR "), "got: {sql}");
         // Two titles in ns 0 and one in ns 10, bound once per link/embed query.
@@ -509,7 +520,12 @@ mod tests {
     #[test]
     fn links_to_unions_namespace_groups_instead_of_ors() {
         let SQLtuple(sql, params) = links_to_groups(&ns_groups(&[(0, &["Foo"]), (10, &["Bar"])]));
-        assert_eq!(sql.matches("SELECT").count(), 2, "got: {sql}");
+        assert!(
+            sql.starts_with("(SELECT page_id FROM (SELECT pl_from AS page_id"),
+            "got: {sql}"
+        );
+        assert!(sql.ends_with(") lt)"), "got: {sql}");
+        assert_eq!(sql.matches("SELECT").count(), 3, "got: {sql}");
         assert_eq!(sql.matches(" UNION ").count(), 1, "got: {sql}");
         assert!(!sql.contains(" OR "), "got: {sql}");
         assert_eq!(params.len(), 2);
