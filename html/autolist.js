@@ -1,16 +1,3 @@
-// QuickStatements 3 takes V1 commands in the `v1` query parameter and shows
-// them as a preview batch. It does not edit Structured Data on Commons yet, so
-// those batches still go to QuickStatements 2 (issue #218).
-var QUICKSTATEMENTS_3_URL = "https://qs-dev.toolforge.org/batch/new?v1=";
-var QUICKSTATEMENTS_2_URL = "https://quickstatements.toolforge.org/api.php";
-// QS3 rejects URLs longer than ~14 kB; stay safely below that. Larger batches
-// fall back to QS2, which accepts commands as a POST body.
-var MAX_QS3_URL_LENGTH = 12000;
-
-function useQuickStatements3() {
-  return autolist_wiki_server == "www.wikidata.org";
-}
-
 // The page title from a wikilink href. A malformed percent escape must not
 // abort command generation (which used to make "Start QS" do nothing).
 function decodePageTitle(href) {
@@ -109,9 +96,7 @@ function AutoList(callback) {
     h +=
       "<button id='al_start_qs' class='btn btn-outline-success btn-sm' tt='al_start_qs'></button>";
     h +=
-      "<form style='display:none' id='qs_form' action='" +
-      QUICKSTATEMENTS_2_URL +
-      "' method='post' target='_blank'>";
+      "<form style='display:none' id='qs_form' action='https://quickstatements.toolforge.org/api.php' method='post' target='_blank'>";
     h += "<input type='hidden' name='action' value='import' />";
     h += "<input type='hidden' name='format' value='v1' />";
     h += "<input type='hidden' name='temporary' value='1' />";
@@ -138,17 +123,8 @@ function AutoList(callback) {
     $("#al_start_qs").click(function (e) {
       e.preventDefault();
       me.setupCommands();
-      let want_qs3 = useQuickStatements3();
-      // Resolving statement IDs below is asynchronous, which can outlast the
-      // click's user activation and make a later window.open() get blocked.
-      // Open the tab now; QS2 keeps using a hidden form submit.
-      let qs3_window = want_qs3 ? window.open("", "_blank") : null;
-      if (qs3_window) qs3_window.opener = null;
       me.expandStatementDeletes().then(function (ok) {
-        if (!ok) {
-          if (qs3_window) qs3_window.close();
-          return;
-        }
+        if (!ok) return;
         let qs_commands = [];
         let entity_letter =
           autolist_wiki_server == "www.wikidata.org" ? "Q" : "M";
@@ -191,19 +167,6 @@ function AutoList(callback) {
           qs_commands.push(qs);
         });
         let s = qs_commands.join("||");
-        if (want_qs3) {
-          let qs3_url = QUICKSTATEMENTS_3_URL + encodeURIComponent(s);
-          if (qs3_window && qs3_url.length <= MAX_QS3_URL_LENGTH) {
-            qs3_window.location.href = qs3_url;
-            return;
-          }
-          if (qs3_window) qs3_window.close();
-          alert(
-            qs3_url.length > MAX_QS3_URL_LENGTH
-              ? "This batch is too large to pass to QuickStatements 3 via URL, so QuickStatements 2 will be used instead."
-              : "Could not open a new tab for QuickStatements 3, so QuickStatements 2 will be used instead.",
-          );
-        }
         $("#qs_commands").val(s);
         $("#qs_form").submit();
       });
