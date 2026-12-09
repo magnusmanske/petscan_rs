@@ -63,7 +63,8 @@ pub mod webserver;
 #[cfg(test)]
 pub(crate) mod test_support;
 
-// The binary's global allocator.
+// The binary's global allocator (enabled by the `jemalloc` feature).
+#[cfg(feature = "jemalloc")]
 use tikv_jemallocator as _;
 
 /// Lift the soft open-file limit as far as the hard limit allows. Every

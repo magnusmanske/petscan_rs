@@ -865,7 +865,7 @@ mod tests {
     /// boundaries where the set grows a run mid-insertion.
     #[test]
     fn random_operations_match_hash_set() {
-        use rand::Rng;
+        use rand::RngExt;
         let mut rng = rand::rng();
         for _round in 0..10 {
             let make = |generator: &mut rand::rngs::ThreadRng| -> Vec<(NamespaceID, String)> {
