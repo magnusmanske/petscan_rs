@@ -1968,12 +1968,20 @@ impl SourceDatabase {
         if self.params.created_by.is_empty() {
             return;
         }
+
+        // Normalize usernames to match actor_name in MediaWiki.
+		// (reverts changes done in get_param_as_vec, but also for understanably invalid user input)
+        let usernames: Vec<String> = self.params.created_by
+            .iter()
+            .map(|name| Title::underscores_to_spaces(name))
+            .collect();
+
         // The pages a user created are few and indexed by actor, so the
         // sub-select doubles as the clause's seed.
         let mut creations = sql_text(
             "SELECT r.rev_page FROM revision r INNER JOIN actor a ON r.rev_actor=a.actor_id WHERE r.rev_parent_id=0 AND a.actor_name IN (",
         );
-        super::append_sql(&mut creations, super::prep_quote(&self.params.created_by));
+        super::append_sql(&mut creations, super::prep_quote(&usernames));
         creations.0 += ")";
         let mut sql = sql_text(" AND p.page_id IN (");
         super::append_sql(&mut sql, creations.clone());
@@ -2804,6 +2812,19 @@ mod tests {
             " AND p.page_id IN (SELECT r.rev_page FROM revision r INNER JOIN actor a ON r.rev_actor=a.actor_id WHERE r.rev_parent_id=0 AND a.actor_name IN (?,?))"
         );
         assert_eq!(n, 2);
+    }
+	
+    #[test]
+    fn sql_created_by_normalizes_usernames() {
+        let db = snapshot_db(|p| {
+            p.created_by = vec!["Alice_Smith".to_string()];
+        });
+        let mut filters = Filters::default();
+        db.get_pages_for_primary_created_by(&mut filters);
+
+        let expected = vec![MyValue::Bytes(b"Alice Smith".to_vec())];
+        assert_eq!(filters.0[0].sql.1, expected);
+        assert_eq!(filters.0[0].seed.as_ref().unwrap().1, expected);
     }
 
     #[test]
